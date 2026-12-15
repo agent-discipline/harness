@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+# GNU `touch -d SPEC FILE...` for the harness tests on macOS. SPEC: "@EPOCH",
+# "N day(s)/hour(s)/minute(s)/second(s) ago", or "YYYY-MM-DD[ HH:MM[:SS]]".
+# Without -d, defer to /usr/bin/touch.
+import os, re, sys, time, datetime
+a = sys.argv[1:]
+if "-d" not in a and not any(x.startswith("--date") for x in a):
+    os.execv("/usr/bin/touch", ["touch"] + a)
+spec, files, i, noc, nofollow = None, [], 0, False, False
+while i < len(a):
+    x = a[i]
+    if x == "-d": spec = a[i + 1]; i += 2; continue
+    if x.startswith("--date="): spec = x[7:]; i += 1; continue
+    if x == "-c": noc = True; i += 1; continue
+    if x == "-h": nofollow = True; i += 1; continue
+    if x == "--": files += a[i + 1:]; break
+    if x.startswith("-"): sys.exit("touch (harness-compat): unsupported option %s" % x)
+    files.append(x); i += 1
+def parse(s):
+    s = s.strip()
+    if s.startswith("@"): return float(s[1:])
+    m = re.fullmatch(r"(\d+)\s+(second|minute|hour|day|week)s?\s+ago", s)
+    if m:
+        mult = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800}[m.group(2)]
+        return time.time() - int(m.group(1)) * mult
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try: return datetime.datetime.strptime(s, f).timestamp()
+        except ValueError: pass
+    sys.exit("touch (harness-compat): unsupported date %r" % s)
+t = parse(spec)
+rc = 0
+for f in files:
+    try:
+        if not os.path.lexists(f):
+            if noc or nofollow: continue
+            open(f, "a").close()
+        os.utime(f, (t, t), follow_symlinks=not nofollow)
+    except OSError as e:
+        sys.stderr.write("touch: %s: %s\n" % (f, e.strerror)); rc = 1
+sys.exit(rc)
