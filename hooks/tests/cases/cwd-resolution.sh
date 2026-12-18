@@ -183,7 +183,7 @@ test_cr_19() { # [P0 회귀] tab/redirect metachar 로 위장한 상태파일 �
 #     방어를 얹지 않고 수용. 외부에 같은 sid 상태를 두려면 그 쓰기가 이미 게이트 차단 대상.
 test_cr_22() { # [loop3 P0] 비정규 cwd(..) → 조상 탐색 없이 seed 폴백(형제 상태 오채택 차단)
   mkdir -p "$REPO/a/.claude/lazymode" "$REPO/b"
-  printf 'SCHEMA=4\n' > "$REPO/a/.claude/lazymode/$SID"     # 형제 a 에 같은 sid 상태
+  printf 'SCHEMA=5\n' > "$REPO/a/.claude/lazymode/$SID"     # 형제 a 에 같은 sid 상태
   local got; got=$(_cr_resolve "$REPO/a/../b" "$SID") || true
   _cr_eq "$got" "$REPO/a/../b/.claude/lazymode" cr22-noncanonical-seed   # a 채택 안 함, 종전 seed 동작
 }

@@ -93,11 +93,19 @@ state_ensure_valid "$STATE" || { echo "[set-state] 상태 검증 실패${STATE_E
 
 # reset-pending 인계 (loop3 I2 연계): task-mode-guard 의 리셋이 미완이면 여기서 먼저 리셋을 완수한다 —
 # 안 하면 emergency 가 이전 작업의 stale TASK_PATH/log.md 를 근거로 통과한다. 인계 실패 = 기록 거부.
+#   규칙은 gate-guard 인계와 같다: 표지를 전체로 읽어 한 줄(끝 개행 하나는 있어도 없어도 됨)·비지 않은 절대 경로·CR 없음이면
+#   state_task_register(rc 0·10·11 = 성공 — 10·11 은 상태 무변경), 그 밖(빈 표지·여러 줄·상대 경로·CR)이면 지금 작업만 리셋.
 if [ -e "$STATE.reset-pending" ]; then
-  RP_TP=$(head -1 "$STATE.reset-pending" 2>/dev/null || true)
-  RP_ARGS=(MODE UNSET SPEC 0 PENDING_GATE 0)
-  [ -n "$RP_TP" ] && RP_ARGS+=(TASK_PATH "$RP_TP")
-  state_set "$STATE" "${RP_ARGS[@]}" \
+  RP_BODY=$(cat -- "$STATE.reset-pending" 2>/dev/null; printf x); RP_BODY="${RP_BODY%x}"   # 끝 개행까지 그대로
+  RP_LINE="${RP_BODY%$'\n'}"
+  RP_FAIL=0
+  case "$RP_LINE" in
+    *$'\n'*|*$'\r'*) state_set "$STATE" MODE UNSET SPEC 0 PENDING_GATE 0 || RP_FAIL=1 ;;
+    /*) RP_RC=0; state_task_register "$STATE" "$RP_LINE" || RP_RC=$?
+        case "$RP_RC" in 0|10|11) ;; *) RP_FAIL=1 ;; esac ;;
+    *) state_set "$STATE" MODE UNSET SPEC 0 PENDING_GATE 0 || RP_FAIL=1 ;;
+  esac
+  [ "$RP_FAIL" = 0 ] \
     || { echo "[set-state] reset-pending 인계 실패 — 기록 거부(fail-closed). .claude/lazymode 상태·lock 확인." >&2; exit 1; }
   rm -f "$STATE.reset-pending" 2>/dev/null || true
 fi

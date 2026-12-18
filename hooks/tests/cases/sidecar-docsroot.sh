@@ -34,7 +34,7 @@ _sd_mkrepo() { # <path> — git repo(초기 커밋 1개) 생성
 }
 _sd_seed_state() { # <lazymode dir> — 그 위치에 UNSET·SPEC=0 상태파일 시드(게이트 차단 상태 고정)
   mkdir -p "$1"
-  { echo "SCHEMA=4"; echo "MODE=UNSET"; echo "SPEC=0"; echo "PENDING_GATE=0"; echo "DEBT=0"; } > "$1/$SID"
+  { echo "SCHEMA=5"; echo "MODE=UNSET"; echo "SPEC=0"; echo "PENDING_GATE=0"; echo "DEBT=0"; } > "$1/$SID"
 }
 _sd_json_file() { # <event> <tool> <file_path> <cwd>
   jq -cn --arg e "$1" --arg t "$2" --arg f "$3" --arg c "$4" --arg s "$SID" \
@@ -111,7 +111,7 @@ test_sd_02() { # [GREEN 회귀] 조상(루트)에 상태파일 존재 + 하위 c
 
 test_sd_03() { # [GREEN 회귀] 상태파일이 sub/ 에만 있으면 sub 채택 — 루트 폴백이 조상 앵커를 덮지 않는다 (I2)
   mkdir -p "$REPO/sub/.claude/lazymode" "$REPO/sub/deep"
-  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\n' > "$REPO/sub/.claude/lazymode/$SID"
+  printf 'SCHEMA=5\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\n' > "$REPO/sub/.claude/lazymode/$SID"
   local got; got=$(_sd_resolve "$REPO/sub/deep" "$SID") || true
   _sd_eq "$got" "$REPO/sub/.claude/lazymode" sd03-nearest-ancestor-over-root
 }

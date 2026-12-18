@@ -4,7 +4,7 @@
 # stdin JSON: {tool_name, tool_input:{file_path}, cwd, session_id, ...}
 #
 # 정책 (core v4 §1 게이트 상태 전이):
-#   - 상태: <project>/.claude/lazymode/<session_id> — SCHEMA=4 flat KEY=value(state-lib.sh 소유).
+#   - 상태: <project>/.claude/lazymode/<session_id> — SCHEMA=5 flat KEY=value(state-lib.sh 소유).
 #   - 진입점 파일 = requirement-spec.md(정상 경로) **또는 log.md**(긴급 경로 — 긴급도 log 생성이 선행 의무라
 #     이 리셋을 반드시 통과한다: 직전 SPEC=1 잔존을 타는 우회 차단). 리셋 단위는 **작업 폴더**
 #     (docs/plans/<날짜>/<작업명>/) — 저장된 TASK_PATH(직전 작업 폴더)와 다르면 새 작업 →
@@ -63,8 +63,7 @@ if [ ! -e "$STATE" ] && [ ! -L "$STATE" ]; then exit 0; fi
 # 리셋 단위 = 작업 폴더 = 진입점 파일이 있는 폴더. **상태 검증보다 먼저 도출**(loop3 I2-a: 검증 실패
 # 분기의 marker 도 새 작업 폴더 내용을 담아야 인계가 TASK_PATH 를 복원한다 — 빈 marker 금지).
 WORK_DIR=$(dirname -- "$FILE_PATH")
-canon() { realpath -m -- "$1" 2>/dev/null || realpath -- "$1" 2>/dev/null || python3 -I -S -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null; }
-case "$WORK_DIR" in /*) CFP=$(canon "$WORK_DIR") ;; *) CFP=$(canon "$CWD/$WORK_DIR") ;; esac
+CFP=$(state_canon_dir "$WORK_DIR" "$CWD")   # 상대 경로는 입력 cwd 기준(state-lib — set-state 와 같은 함수)
 
 # 요구 대조가 읽을 작업 폴더 목록 — 메인이 Write 로 쓴 작업 폴더를 <sid>.req-check-paths 에 한 줄(중복 없음). 상태 검증 **앞**에
 #   두어 같은 TASK_PATH 재진입 · 검증 실패(reset-pending) 분기에서도 오른다. 다른 저장소의 폴더도 이 세션의 상태 디렉토리에.

@@ -1,4 +1,4 @@
-# task-mode-guard · reinject/session 파싱 가드 · set-state CLI 케이스 (v4 SCHEMA=4)
+# task-mode-guard · reinject/session 파싱 가드 · set-state CLI 케이스 (v4 SCHEMA=5)
 # v4 삭제 매핑(task-04 acceptance): tp_*(template-guard 훅 삭제) · sc_*(scope-guard 훅 삭제) ·
 #   tm_11(task.md 트리거 삭제 — spec 내 표로 대체) · setmode_*(set-mode → set-state 대체, 아래 st_* 가 후신).
 # 2026-11-20 삭제 매핑: cp_01~03(capture-prompt 훅 삭제 — 프롬프트 기록·turn 헤더는 그 훅 고유 동작).
@@ -10,7 +10,7 @@ test_tm_01() { # [v4] 새 requirement-spec.md 첫 Write → SPEC=0·MODE=UNSET �
   assert_exit 0 first-reset-exit
   assert_state MODE UNSET first-reset
   assert_state SPEC 0 first-reset-spec
-  assert_state SCHEMA 4 first-reset-schema
+  assert_state SCHEMA 5 first-reset-schema
   assert_stderr_match '새 작업 폴더' reset-msg
 }
 
@@ -290,6 +290,8 @@ test_st_10() { # [loop3 I2 연계] reset-pending 존재 시 set-state 가 먼저
   assert_state TASK_PATH "$REPO/docs/plans/newt" setstate-handoff-taskpath
   assert_state SPEC 0 setstate-handoff-spec-reset
   [ ! -e "$STATE.reset-pending" ] || fail setstate-handoff-marker-cleared
+  # U6(설계 3.2 · 7.8 "뜻이 바뀌는 것"): 인계는 등록 — 앞 작업 oldt 의 합의(SPEC=1·auto·PENDING 0)는 보관 줄로 남는다
+  grep -qxF "PARKED=1 auto 0 $REPO/docs/plans/oldt" "$STATE" || { echo "  [dbg] state=$(tr '\n' '|' < "$STATE")"; fail setstate-handoff-prev-parked; }
   # 새 폴더에 log.md 를 만들면(정당 경로) emergency 성공
   echo l > "$REPO/docs/plans/newt/log.md"
   set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" emergency "$STATE" >/dev/null 2>&1; HOOK_EXIT=$?; set -e
@@ -301,4 +303,90 @@ test_st_06() { # [v4] 미지 명령 → 거부(usage)
   write_state UNSET
   set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" bogus "$STATE" >/dev/null 2>&1; HOOK_EXIT=$?; set -e
   assert_exit 2 setstate-badcmd-reject
+}
+
+# ═══ U6 · 설계 docs/plans/2026-12-18/record-keeping/design.md 3.2 (F4 · A6) — set-state 의 reset-pending 인계 ═══════════
+#   set-state 차례 = 상태 검증(격리 직후면 기록 거부) → 인계 → 명령. 인계 규칙은 gate-guard 와 같다(gate-guard.sh test_gt_70~78).
+#   명령은 debt-clear(DEBT 만 바꾼다 — 인계 결과의 MODE·SPEC·TASK_PATH·보관 줄을 그대로 볼 수 있다).
+_st_rp_dir() { local d="$REPO/docs/plans/2026-12-18/$1"; mkdir -p "$d"; printf 'l\n' > "$d/log.md"; (cd "$d" && pwd -P); }
+_st_rp_base() { # → ST_A ST_C ST_N — auto · SPEC=1 · DEBT=1 · TASK_PATH=a · 보관 줄 c
+  ST_A=$(_st_rp_dir a); ST_C=$(_st_rp_dir c); ST_N=$(_st_rp_dir n)
+  write_state auto 0 1 1
+  printf 'TASK_PATH=%s\nPARKED=1 lazy 0 %s\n' "$ST_A" "$ST_C" >> "$STATE"
+}
+_st_run() { # <set-state 인자...> → HOOK_EXIT · HOOK_STDERR(stdout+stderr)
+  set +e; HOOK_STDERR=$(env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" "$@" 2>&1); HOOK_EXIT=$?; set -e
+}
+_st_has_line() { grep -qxF -- "$1" "$STATE" || { echo "  [dbg] 줄 없음: $1 | state=$(tr '\n\r' '|~' < "$STATE" | head -c 400)"; fail "$2"; }; }
+_st_parked_n() { grep -c '^PARKED=' "$STATE" 2>/dev/null || true; }
+
+test_st_11() { # [U6 · 3.2] set-state: 한 줄 절대 경로 표지 → 등록(TASK_PATH=n·UNSET, a 는 PARKED=1 auto 0 a), 표지 삭제, 명령(debt-clear) 반영
+  _st_rp_base
+  printf '%s\n' "$ST_N" > "$STATE.reset-pending"
+  _st_run debt-clear "$STATE"
+  assert_exit 0 st-rp-one-exit
+  assert_state TASK_PATH "$ST_N" st-rp-one-taskpath
+  assert_state MODE UNSET st-rp-one-mode
+  assert_state SPEC 0 st-rp-one-spec
+  assert_state DEBT 0 st-rp-one-cmd-applied
+  _st_has_line "PARKED=1 auto 0 $ST_A" st-rp-one-prev-parked
+  _st_has_line "PARKED=1 lazy 0 $ST_C" st-rp-one-old-parked-kept
+  [ "$(_st_parked_n)" = "2" ] || fail st-rp-one-parked-count
+  [ ! -e "$STATE.reset-pending" ] || fail st-rp-one-marker-cleared
+}
+
+test_st_12() { # [U6 · F4 · 7.2] set-state: 두 줄 표지 → 첫 줄을 등록하지 않고 지금 작업만 리셋(TASK_PATH 그대로 · 보관 늘지 않음)
+  _st_rp_base
+  printf '%s\nPARKED=1 auto 0 %s\n' "$ST_N" "$ST_N" > "$STATE.reset-pending"
+  _st_run debt-clear "$STATE"
+  assert_exit 0 st-rp-multi-exit
+  assert_state TASK_PATH "$ST_A" st-rp-multi-taskpath-kept
+  assert_state MODE UNSET st-rp-multi-mode
+  assert_state SPEC 0 st-rp-multi-spec
+  [ "$(_st_parked_n)" = "1" ] || fail st-rp-multi-no-new-parked
+  assert_file_not_contains "$STATE" "$ST_N" st-rp-multi-no-first-line
+  [ ! -e "$STATE.reset-pending" ] || fail st-rp-multi-marker-cleared
+}
+
+test_st_13() { # [U6 · F4] set-state: 빈 표지 → 지금 작업만 리셋(TASK_PATH 그대로 · 보관 없음), 표지 삭제
+  _st_rp_base
+  : > "$STATE.reset-pending"
+  _st_run debt-clear "$STATE"
+  assert_exit 0 st-rp-empty-exit
+  assert_state TASK_PATH "$ST_A" st-rp-empty-taskpath-kept
+  assert_state MODE UNSET st-rp-empty-mode
+  assert_state SPEC 0 st-rp-empty-spec
+  [ "$(_st_parked_n)" = "1" ] || fail st-rp-empty-no-new-parked
+  [ ! -e "$STATE.reset-pending" ] || fail st-rp-empty-marker-cleared
+}
+
+test_st_14() { # [U6 · A6 차례] set-state: SCHEMA=4 파일 + 표지 → 첫 호출은 격리 직후라 거부(exit 2, 표지 남음), 다음 호출이 새 SCHEMA=5 파일 위에 등록(보관 없음)
+  local a n; a=$(_st_rp_dir a); n=$(_st_rp_dir n)
+  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=1\nTASK_PATH=%s\n' "$a" > "$STATE"
+  printf '%s\n' "$n" > "$STATE.reset-pending"
+  _st_run debt-clear "$STATE"
+  assert_exit 2 st-rp-a6-first-reject
+  [ "$(find "$STATE_DIR" -maxdepth 1 -name "$SID.corrupt-*" | wc -l | tr -d ' ')" = "1" ] || fail st-rp-a6-one-quarantine
+  [ -e "$STATE.reset-pending" ] || fail st-rp-a6-marker-kept-after-reject
+  _st_run debt-clear "$STATE"
+  assert_exit 0 st-rp-a6-second-exit
+  assert_state SCHEMA 5 st-rp-a6-schema
+  assert_state TASK_PATH "$n" st-rp-a6-taskpath
+  assert_state SPEC 0 st-rp-a6-spec
+  assert_state MODE UNSET st-rp-a6-mode
+  [ "$(_st_parked_n)" = "0" ] || fail st-rp-a6-no-parked
+  [ ! -e "$STATE.reset-pending" ] || fail st-rp-a6-marker-cleared
+}
+
+test_st_15() { # [U6 · 3.2 rc 11] set-state: 표지 = 보관된 작업 c → 무변경(합의 a 그대로 — 자동 전환 없음), 표지 삭제
+  _st_rp_base
+  printf '%s\n' "$ST_C" > "$STATE.reset-pending"
+  _st_run debt-clear "$STATE"
+  assert_exit 0 st-rp-parked-exit
+  assert_state TASK_PATH "$ST_A" st-rp-parked-taskpath
+  assert_state SPEC 1 st-rp-parked-spec-kept
+  assert_state MODE auto st-rp-parked-mode-kept
+  _st_has_line "PARKED=1 lazy 0 $ST_C" st-rp-parked-line-kept
+  [ "$(_st_parked_n)" = "1" ] || fail st-rp-parked-count
+  [ ! -e "$STATE.reset-pending" ] || fail st-rp-parked-marker-cleared
 }

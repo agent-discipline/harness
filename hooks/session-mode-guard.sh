@@ -3,10 +3,10 @@
 # stdin JSON: {session_id, cwd, source, ...}
 #
 # 정책 (core.md §1 C3):
-#   - 상태 파일: <project>/.claude/lazymode/<session_id> — SCHEMA=4 flat KEY=value(state-lib.sh 소유).
+#   - 상태 파일: <project>/.claude/lazymode/<session_id> — SCHEMA=5 flat KEY=value(state-lib.sh 소유).
 #   - **init-if-absent**: 파일 있으면 손상 검사 후 보존(resume → SPEC/MODE/PENDING/DEBT 복구), 없으면 UNSET 생성.
 #   - 손상(타입이상·미지/구 SCHEMA·구 모드값 pair/refactor/fast 등) → quarantine + UNSET 재생성(자동 변환 금지).
-#   - source=clear → 강제 리셋(새 작업; id 유지 여부와 무관하게 새로 묻는다).
+#   - source=clear → 강제 리셋(새 작업; id 유지 여부와 무관하게 새로 묻는다) — 보관한 작업(PARKED)도 모두 지운다.
 #   - 시작 때 게이트 질문을 하지 않는다 — 탐색·토론·학습(L0) 자유. 차단은 gate-guard가 L1 진입 시(SPEC→MODE).
 #   - stale 세션 파일은 30일 경과분 prune(session_id 재사용 시 옛 모드 부활 방지).
 #   - session_id 는 파일명 sanitize([A-Za-z0-9-] 만). 빈 id면 inert.
@@ -93,10 +93,11 @@ if ! state_ensure_valid "$STATE"; then
   exit 0
 fi
 # source=clear 면 유효 상태도 강제 리셋(새 작업) — 단 **DEBT 는 보존**(긴급 빚은 크로스-태스크·크로스-clear 의무,
-# 구현 리뷰 codex#4·Opus#2). state_init(전체 시드)이 아니라 state_set 부분 리셋(MODE·SPEC·PENDING만, 원자 1회).
-# 실패를 set -e 로 죽이지 않는다 — 비차단 계약대로 경고 1줄 + exit 0.
+# 구현 리뷰 codex#4·Opus#2). state_init(전체 시드)이 아니라 부분 리셋: MODE·SPEC·PENDING 을 UNSET/0/0, 보관한 작업(PARKED)
+# 줄 전부 삭제, DEBT·TASK_PATH 유지(state_task_reset_all — 원자 1회). 실패(SCHEMA≠5 포함)를 set -e 로 죽이지 않는다 —
+# 비차단 계약대로 경고 1줄 + exit 0.
 if [ "$SOURCE" = "clear" ]; then
-  if ! state_set "$STATE" MODE UNSET SPEC 0 PENDING_GATE 0; then
+  if ! state_task_reset_all "$STATE"; then
     echo "[session-mode-guard] 경고: clear 리셋 실패 — 이전 상태가 남을 수 있습니다. .claude/lazymode/$SESSION_ID 확인." >&2
     exit 0
   fi

@@ -1,18 +1,18 @@
 a482b885eb9f790650845f61a2873cecbd7da0e1415c68841f39f99c0bc022e1  baseline.manifest
 f211184fe40bf182b2453af9fc525cf43388617c551186c7e0bb75509f49e112  cases/codex-scan.sh
-ae85ca635e1d2b20c36018a22c7edcbabcf30c5ebf4801fabc6adf5ba4b98225  cases/cwd-resolution.sh
-eae4c2439dfc91a5e72a7bf565e6b08de72f34d0b00ab6421679d187c4bff05e  cases/decision-reread.sh
+33fdc734d0ded82ba500eb94d4d6586e8115dfc888a0c744556d29ed8e7e8656  cases/cwd-resolution.sh
+0d45ea271d7a2970fb4d10aad1e5e069dfbcb1d86fa7525bfa50d4f940c0067d  cases/decision-reread.sh
 fb1a0620661f25255445203787eaada0c0cb6421af0a21ce5c7dee1f4d4e49b6  cases/deploy-core-size.sh
 dbb769f9ba80c4318fa9b4278328373249d990124dc18f87834a19d34791fe04  cases/detect-layer.sh
-e7182d053acbe1edb76e96824d0a21fb027c0c63d527598b1862091e866c9042  cases/gate-guard.sh
+4f7b618d10936e35475514069e71e982d0164b14447f28066d5900646a60584d  cases/gate-guard.sh
 b8f9275979d0bddaad36acc8ccc418fb5c97ce48c5520982edb82d6ef167466b  cases/git-guard.sh
-e2f784d96758c2257ef81e4d524d9e0412808385e99305095a269e9d9dcc0585  cases/misc-guards.sh
-18189d46523ebea113f61beba895e5d207ea0d6166607d6d3731795e675a5660  cases/req-check-gate.sh
-cfa16c7f4d638ce37d9a94a6df8d302bbf32c350be93c80c3294c0d3ec12a98b  cases/req-check-writer.sh
+70a56888799d9a7dcc981fcf0840e0471c5a401b20ac1d0f39e32e7f0e365cdd  cases/misc-guards.sh
+fb2eb9d5545663a3bc3514c66517a9ce4330679205f37f1bcc1bc5d9145a5b05  cases/req-check-gate.sh
+184c1b7c50d746e3ffa9d060848f063e9fb74ef7c8636ea7fdd55c4e0d58a684  cases/req-check-writer.sh
 6bc72a4f5f814aaa5fc66dc619b111d6a4baafdf48dc41f62253c64ef1b94b4b  cases/req-check.sh
-4a8d45155c4c337e8dca574a8e6b3230188b627fc9664c04e34956624f1c1b1e  cases/sidecar-docsroot.sh
-08889948c8905ea694ec6fa2d9e991a26faee99b58dd74323c2b1ecccb37edaf  cases/state-schema.sh
-743be2a1d315b3d1d75ca0c75d1ccbbb8e4e34cefcd5816c6929794375628444  cases/worker-notice.sh
+03423d3d016c33e22aafcf7fb6b5c4ad85799cf40f452eea271c82087d6c95a4  cases/sidecar-docsroot.sh
+9feb23cc513b3e13ee5034308d89614ea7c105b8078375fe50d678131c10d070  cases/state-schema.sh
+df7501a70b52f053e62c0997635f853e8ca22fd43e19b8c6738453b0415e56a9  cases/worker-notice.sh
 0e455c60201dc0d2d6eef74dd569298a2b7ac92a33b8094850b616382bee2f3b  fixtures/legacy-2f07fb0/gate-guard.sh
 8e4a126b122c216e10d1a6c3f983e2e7554fadeff4cf674f6a31956f8eaa6478  fixtures/legacy-2f07fb0/state-lib.sh
 cdf91e11d8b708f66f2ad0e0abe6168e969118ab13dc78399a3d593433aa0c22  fixtures/legacy-d38839a/state-lib.sh
@@ -23,7 +23,7 @@ a4f6fefd798dca2c2fbd489036a95e29c1ba1a8e2411ab4c40df1e9e67480e94  fixtures/legac
 871fa929280f913be86d4e167604b7cee135b512dbe6440c9ac9248f1c252e45  fixtures/legacy/reinject-mode.sh
 43a969b2e2169e61b1fbe03aee145b18b9a8a516d581e827fa680fdc49130642  fixtures/legacy/session-mode-guard.sh
 d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legacy/state-lib.sh
-408c0b19bcc7662a3e3fe21ed79e22d50504d00a5fed744c15c9698faeed0508  lib.sh
+047da67fcb7cda3c10c8a735d13e2425ca16f626c148f173f2d0347a0b3f03b4  lib.sh
 99a8716aa12b0a817d8687767aae2a646c1a34d33e51aef69c42a402512285e7  run.sh
 # test: test_cr_01
 # test: test_cr_02
@@ -328,6 +328,16 @@ d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legac
 # test: test_gt_60
 # test: test_gt_60b
 # test: test_gt_60c
+# test: test_gt_70
+# test: test_gt_71
+# test: test_gt_72
+# test: test_gt_73
+# test: test_gt_74
+# test: test_gt_75
+# test: test_gt_76
+# test: test_gt_77
+# test: test_gt_78
+# test: test_gt_79
 # test: test_rg_a01_task_path_only_gives_its_log
 # test: test_rg_a02_task_path_first_then_sidecar_lines_in_order
 # test: test_rg_a03_duplicates_keep_first_occurrence_only
@@ -528,6 +538,29 @@ d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legac
 # test: test_ss_24
 # test: test_ss_25
 # test: test_ss_26
+# test: test_ss_27
+# test: test_ss_28
+# test: test_ss_29
+# test: test_ss_30
+# test: test_ss_31
+# test: test_ss_32
+# test: test_ss_33
+# test: test_ss_34
+# test: test_ss_35
+# test: test_ss_36
+# test: test_ss_40
+# test: test_ss_41
+# test: test_ss_42
+# test: test_ss_43
+# test: test_ss_44
+# test: test_ss_45
+# test: test_ss_46
+# test: test_ss_47
+# test: test_ss_48
+# test: test_ss_49
+# test: test_ss_50
+# test: test_ss_51
+# test: test_ss_52
 # test: test_st_01
 # test: test_st_02
 # test: test_st_03
@@ -538,6 +571,11 @@ d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legac
 # test: test_st_08
 # test: test_st_09
 # test: test_st_10
+# test: test_st_11
+# test: test_st_12
+# test: test_st_13
+# test: test_st_14
+# test: test_st_15
 # test: test_tm_01
 # test: test_tm_02
 # test: test_tm_03

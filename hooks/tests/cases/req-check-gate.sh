@@ -80,10 +80,10 @@ rg_log_template() { # <폴더> → templates/log.md 그대로(없으면 건너�
   cp -- "$template" "$1/log.md"
 }
 
-# 상태파일을 통째로 쓴다(SCHEMA=4 + TASK_PATH 줄). TASK_PATH 인자 '-' = 줄 없음.
+# 상태파일을 통째로 쓴다(SCHEMA=5 + TASK_PATH 줄). TASK_PATH 인자 '-' = 줄 없음.
 rg_state() { # <MODE> <PENDING_GATE> <DEBT> <SPEC> <TASK_PATH|->
   {
-    echo "SCHEMA=4"; echo "MODE=$1"; echo "SPEC=$4"; echo "PENDING_GATE=$2"; echo "DEBT=$3"
+    echo "SCHEMA=5"; echo "MODE=$1"; echo "SPEC=$4"; echo "PENDING_GATE=$2"; echo "DEBT=$3"
     if [ "$5" != "-" ]; then echo "TASK_PATH=$5"; fi
   } > "$STATE"
 }
@@ -196,6 +196,7 @@ rg_legacy_init() { # fixture 사본 → $RG_LEGACY_DIR (SCRIPT_DIR 기준 state-
     [ -f "$RG_LEGACY_SOURCE/$name" ] || fail legacy-fixture-missing
     cp "$RG_LEGACY_SOURCE/$name" "$RG_LEGACY_DIR/$name"
   done
+  legacy_schema_bump "$RG_LEGACY_DIR/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절)
 }
 # 같은 시나리오를 기준 훅과 새 훅으로 각각 비운 상태 디렉토리에서 돌려, 종료 코드 · stdout · stderr · 상태파일 바이트를 견준다.
 #   시나리오 = rg_prepare 의 이름(상태 · 사이드카 · log · RG_JSON 을 세운다).

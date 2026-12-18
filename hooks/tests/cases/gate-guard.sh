@@ -1,4 +1,4 @@
-# gate-guard 케이스 — 면제 분류·게이트(SPEC→MODE)·상태 갱신 (v4 SCHEMA=4 · auto/lazy)
+# gate-guard 케이스 — 면제 분류·게이트(SPEC→MODE)·상태 갱신 (v4 SCHEMA=5 · auto/lazy)
 # v4 삭제 매핑(task-04 acceptance): gt_15~23(pair 모드 삭제 — is_test_file·로직 차단·Bash 리마인더) ·
 #   gt_08b(refactor/fast 모드값 삭제 — 구 값은 quarantine, ss_18/ss_19 가 후신).
 
@@ -45,7 +45,7 @@ test_gt_05() { # [green] 병렬 PostToolUse — per-pid 성공 + 상태 무손�
   assert_single_line PENDING_GATE pending-single
   assert_state PENDING_GATE 1 pending-set
   assert_single_line SCHEMA schema-single
-  assert_state SCHEMA 4 schema-intact
+  assert_state SCHEMA 5 schema-intact
   grep -qE '^(SCHEMA|MODE|PENDING_GATE)=' "$STATE" || fail state-intact
 }
 
@@ -634,4 +634,143 @@ test_gt_57b() { # [green #6] repo 루트 직속 정책 디렉토리($ROOT/hooks)
   write_state UNSET
   run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/hooks/gate-guard.sh")"
   assert_exit 2 root-hooks-policy-L1-block
+}
+
+# ═══ U6 · 설계 docs/plans/2026-12-18/record-keeping/design.md 3.2 (F4 · A6) — gate-guard 의 reset-pending 인계 ═══════════
+#   차례 = 상태 검증 → 인계. 표지를 **전체로** 읽는다: 한 줄 · 비지 않은 절대 경로 · CR 없음 → state_task_register(rc 0·10·11 이면 표지 삭제).
+#   그 밖(빈 표지 · 여러 줄 · 상대 경로 · CR) → 지금 작업만 리셋(MODE UNSET SPEC 0 PENDING_GATE 0 — TASK_PATH 그대로 · 보관 없음) + 표지 삭제.
+#   이 묶음(설계 11절 차례 5)에서 task-mode-guard 는 아직 옛 동작이라 표지는 손으로 만든다.
+#   바탕: auto · SPEC=1 · DEBT=1 · TASK_PATH=a · 보관 줄 c(SPEC=1 lazy PENDING=0). 폴더는 모두 실재(log.md 포함).
+_gt_rp_dir() { local d="$REPO/docs/plans/2026-12-18/$1"; mkdir -p "$d"; printf 'l\n' > "$d/log.md"; (cd "$d" && pwd -P); }
+_gt_rp_base() { # → GT_A GT_C GT_N
+  GT_A=$(_gt_rp_dir a); GT_C=$(_gt_rp_dir c); GT_N=$(_gt_rp_dir n)
+  write_state auto 0 1 1
+  printf 'TASK_PATH=%s\n' "$GT_A" >> "$STATE"
+  printf 'PARKED=1 lazy 0 %s\n' "$GT_C" >> "$STATE"
+  mkdir -p "$REPO/src"
+}
+_gt_has_line() { grep -qxF -- "$1" "$STATE" || { echo "  [dbg] 줄 없음: $1 | state=$(tr '\n\r' '|~' < "$STATE" | head -c 400)"; fail "$2"; }; }
+_gt_parked_n() { grep -c '^PARKED=' "$STATE" 2>/dev/null || true; }
+_gt_reset_current_only() { # <assert-prefix> — 리셋 쪽 결과: 지금 작업만 UNSET, TASK_PATH 그대로, 보관 줄은 c 하나, 표지 없음
+  assert_state MODE UNSET "$1-mode"
+  assert_state SPEC 0 "$1-spec"
+  assert_state PENDING_GATE 0 "$1-pending"
+  assert_state TASK_PATH "$GT_A" "$1-taskpath-kept"
+  assert_state DEBT 1 "$1-debt-kept"
+  [ "$(_gt_parked_n)" = "1" ] || { echo "  [dbg] parked=$(_gt_parked_n)"; fail "$1-no-new-parked"; }
+  _gt_has_line "PARKED=1 lazy 0 $GT_C" "$1-old-parked-kept"
+  [ ! -e "$STATE.reset-pending" ] || fail "$1-marker-cleared"
+}
+
+test_gt_70() { # [U6 · 3.2] 한 줄 절대 경로 표지 → 그 폴더 등록: TASK_PATH=n·UNSET, 앞 작업 a 는 PARKED=1 auto 0 a 로 보관, 표지 삭제, L1 차단
+  _gt_rp_base
+  printf '%s\n' "$GT_N" > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-one-block
+  assert_state TASK_PATH "$GT_N" rp-one-taskpath
+  assert_state MODE UNSET rp-one-mode
+  assert_state SPEC 0 rp-one-spec
+  assert_state DEBT 1 rp-one-debt-kept
+  _gt_has_line "PARKED=1 auto 0 $GT_A" rp-one-prev-parked
+  _gt_has_line "PARKED=1 lazy 0 $GT_C" rp-one-old-parked-kept
+  [ "$(_gt_parked_n)" = "2" ] || fail rp-one-parked-count
+  [ ! -e "$STATE.reset-pending" ] || fail rp-one-marker-cleared
+  if ls -d "$STATE".corrupt-* >/dev/null 2>&1; then fail rp-one-no-quarantine; fi
+}
+
+test_gt_71() { # [U6 · F4 · 7.2] 두 줄 표지(/n, PARKED…) → 첫 줄을 등록하지 않고 지금 작업만 리셋(TASK_PATH 그대로 · 보관 늘지 않음 · 꾸민 줄 없음)
+  _gt_rp_base
+  printf '%s\nPARKED=1 auto 0 %s\n' "$GT_N" "$GT_N" > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-multi-block
+  _gt_reset_current_only rp-multi
+  assert_file_not_contains "$STATE" "$GT_N" rp-multi-no-first-line
+}
+
+test_gt_72() { # [U6 · F4 · 7.2] 빈 표지 → 지금 작업만 리셋(TASK_PATH 그대로 · 보관 없음)
+  _gt_rp_base
+  : > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-empty-block
+  _gt_reset_current_only rp-empty
+}
+
+test_gt_73() { # [U6 · 3.2] 상대 경로 한 줄 표지 → 등록하지 않고 지금 작업만 리셋
+  _gt_rp_base
+  printf 'docs/plans/2026-12-18/n\n' > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-relative-block
+  _gt_reset_current_only rp-relative
+}
+
+test_gt_74() { # [U6 · 3.2] CR 이 든 한 줄 표지 → 등록하지 않고 지금 작업만 리셋
+  _gt_rp_base
+  printf '%s\r\n' "$GT_N" > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-cr-block
+  _gt_reset_current_only rp-cr
+  assert_file_not_contains "$STATE" "$GT_N" rp-cr-not-registered
+}
+
+test_gt_75() { # [U6 · 3.2 rc 10] 표지 = 지금 작업(TASK_PATH) → 등록 rc 10: 상태 바이트 그대로, 표지 삭제(같은 폴더 재진입 = 무변경 — 3.1)
+  # 종전(첫 줄을 읽어 리셋)과 다른 동작이다 — 종전 훅은 이 장면에서 UNSET 으로 리셋해 막았다(메인 결정 2026-12-18: 설계 3.2 유지, 직접 경로 task-mode-guard 의 같은 폴더 재진입 무변경과 맞춤).
+  _gt_rp_base
+  cp "$STATE" "$SANDBOX/before"
+  printf '%s\n' "$GT_A" > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 0 rp-current-pass
+  cmp -s "$SANDBOX/before" "$STATE" || { echo "  [dbg] state=$(tr '\n' '|' < "$STATE")"; fail rp-current-bytes; }
+  [ ! -e "$STATE.reset-pending" ] || fail rp-current-marker-cleared
+}
+
+test_gt_76() { # [U6 · 3.2 rc 11] 표지 = 보관된 작업 c → 등록 rc 11: 상태 바이트 그대로(자동 전환 없음), 표지 삭제
+  _gt_rp_base
+  cp "$STATE" "$SANDBOX/before"
+  printf '%s\n' "$GT_C" > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 0 rp-parked-pass
+  cmp -s "$SANDBOX/before" "$STATE" || { echo "  [dbg] state=$(tr '\n' '|' < "$STATE")"; fail rp-parked-bytes; }
+  [ ! -e "$STATE.reset-pending" ] || fail rp-parked-marker-cleared
+}
+
+test_gt_77() { # [U6 · A6 차례 · 7.2] SCHEMA=4 파일 + 한 줄 절대 경로 표지 → 검증(격리) 뒤 인계: 격리 하나, 새 파일 SCHEMA=5·TASK_PATH=n·SPEC=0·보관 없음, 표지 삭제
+  local a n; a=$(_gt_rp_dir a); n=$(_gt_rp_dir n)
+  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$a" > "$STATE"
+  printf '%s\n' "$n" > "$STATE.reset-pending"
+  mkdir -p "$REPO/src"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-a6-block
+  [ "$(find "$STATE_DIR" -maxdepth 1 -name "$SID.corrupt-*" | wc -l | tr -d ' ')" = "1" ] || fail rp-a6-one-quarantine
+  assert_state SCHEMA 5 rp-a6-schema
+  assert_state TASK_PATH "$n" rp-a6-taskpath
+  assert_state SPEC 0 rp-a6-spec
+  assert_state MODE UNSET rp-a6-mode
+  [ "$(_gt_parked_n)" = "0" ] || fail rp-a6-no-parked            # 옛 파일의 합의(SPEC=1·a)가 보관 줄로 넘어오지 않는다(R6)
+  [ ! -e "$STATE.reset-pending" ] || fail rp-a6-marker-cleared    # 고장 내기: 인계를 검증 앞으로 되돌리면 rc 6 으로 표지가 남는다
+}
+
+test_gt_78() { # [U6 · 3.2] 잠금 점유 + 한 줄 표지 → Pre 차단, 문구에 reset-pending, 상태 바이트 그대로, 표지 그대로 남음
+  _gt_rp_base
+  cp "$STATE" "$SANDBOX/before"
+  printf '%s\n' "$GT_N" > "$STATE.reset-pending"; cp "$STATE.reset-pending" "$SANDBOX/marker"
+  exec 8>>"$STATE.lock"; flock -x 8
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  flock -u 8 2>/dev/null || true; exec 8>&-
+  assert_exit 2 rp-lock-block
+  assert_stderr_match 'reset-pending' rp-lock-msg
+  cmp -s "$SANDBOX/before" "$STATE" || fail rp-lock-state-bytes
+  cmp -s "$SANDBOX/marker" "$STATE.reset-pending" || fail rp-lock-marker-kept
+}
+
+test_gt_79() { # [U6 · 3.2] 끝 개행 없는 한 줄 표지(`X`)도 한 줄로 본다(메인 결정 2026-12-18) → 그 폴더 등록 + 앞 작업 보관, 표지 삭제
+  _gt_rp_base
+  printf '%s' "$GT_N" > "$STATE.reset-pending"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 rp-nonl-block
+  assert_state TASK_PATH "$GT_N" rp-nonl-taskpath
+  assert_state MODE UNSET rp-nonl-mode
+  assert_state SPEC 0 rp-nonl-spec
+  _gt_has_line "PARKED=1 auto 0 $GT_A" rp-nonl-prev-parked
+  [ "$(_gt_parked_n)" = "2" ] || fail rp-nonl-parked-count
+  [ ! -e "$STATE.reset-pending" ] || fail rp-nonl-marker-cleared
 }

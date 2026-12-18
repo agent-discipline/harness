@@ -21,8 +21,8 @@ rw_folder() { # <저장소 루트> <이름> → stdout: 작업 폴더(canonical 
   printf 'l\n' > "$folder/log.md"; printf 's\n' > "$folder/requirement-spec.md"
   printf '%s' "$folder"
 }
-rw_state() { # <MODE> <SPEC> <PENDING> <DEBT> [TASK_PATH] — SCHEMA=4 상태파일을 새로 쓴다
-  { echo "SCHEMA=4"; echo "MODE=$1"; echo "SPEC=$2"; echo "PENDING_GATE=$3"; echo "DEBT=$4"
+rw_state() { # <MODE> <SPEC> <PENDING> <DEBT> [TASK_PATH] — SCHEMA=5 상태파일을 새로 쓴다
+  { echo "SCHEMA=5"; echo "MODE=$1"; echo "SPEC=$2"; echo "PENDING_GATE=$3"; echo "DEBT=$4"
     [ -z "${5:-}" ] || echo "TASK_PATH=$5"; } > "$STATE"
 }
 # agent 인자: none = agent_id 키 없음 · empty = "" · null = null · 그 밖 = 워커 agent_id 값(+agent_type)
@@ -85,6 +85,7 @@ rw_legacy_init() {
     [ -f "$RW_LEGACY_SOURCE/$name" ] || fail legacy-fixture-missing
     cp "$RW_LEGACY_SOURCE/$name" "$RW_LEGACY_DIR/$name"
   done
+  legacy_schema_bump "$RW_LEGACY_DIR/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절)
 }
 rw_clear_state_dir() { find "$STATE_DIR" -mindepth 1 -delete 2>/dev/null || true; }
 # 시나리오: 상태 디렉토리를 비우고 상태파일(auto · SPEC=1 · TASK_PATH=직전 폴더)을 세운 뒤 같은 stdin 으로 기준 훅 · 새 훅을 돌린다.

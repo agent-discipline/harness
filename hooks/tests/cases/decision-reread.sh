@@ -92,6 +92,7 @@ dr_legacy_init() { # fixture 사본 → $SANDBOX/legacy (SCRIPT_DIR 기준 state
     [ -f "$TESTS_DIR/fixtures/legacy/$f" ] || fail legacy-fixture-missing
     cp "$TESTS_DIR/fixtures/legacy/$f" "$LEG/$f"
   done
+  legacy_schema_bump "$LEG/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절 — 종전 비교 사본)
   # v4.6 I3: 세션 시작 안내문의 ① 순서 서술 한 줄만 의도적으로 바뀌었다 — sandbox 사본에서 그 한 줄을 새 문구로
   #   바꿔 "종전 출력"으로 쓴다(fixture 파일은 그대로). 옛 줄이 정확히 한 번 있어야 하고, 바꾼 뒤 새 줄이 있어야 한다.
   local n
@@ -568,7 +569,7 @@ test_dr_cp_10() { # [v4.5 보충 17] prune 은 현재 세션 .compact·.reread �
 test_dr_cp_11() { # [v4.5 보충 27 a] 다른 세션 A 가 Read 해 표시 파일을 만들어도, Read 한 적 없는 세션 B 의 compact 는 .compact 를 쓰지 않고 L1 을 막지 않음
   dr_setup_task                                              # 세션 B = $SID (TASK_PATH 있음, Read 없음)
   local A="${SID}a"
-  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$TP" > "$STATE_DIR/$A"
+  printf 'SCHEMA=5\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$TP" > "$STATE_DIR/$A"
   run_hook reread-track.sh "$(dr_read "$REPO/README.md" | jq -c --arg s "$A" '.session_id=$s')"
   assert_exit 0 cp11-a-read-exit
   [ -e "$STATE_DIR/$A.reread-seen" ] || fail cp11-a-marker-created
@@ -1234,7 +1235,7 @@ test_dr_cm_01() { # [v4.5 I8] 새 사이드카(.compact·.reread·.decisions)가
   run_hook reread-track.sh "$(dr_read "$LOGF")"
   run_hook capture-decision.sh "$(dr_ask1 toolu_cm '보존?' 'CM' 'A안')"
   if ls "$STATE".corrupt-* >/dev/null 2>&1; then fail cm01-no-quarantine; fi
-  assert_state SCHEMA 4 cm01-schema
+  assert_state SCHEMA 5 cm01-schema
   assert_state MODE auto cm01-mode
   assert_state SPEC 1 cm01-spec
   assert_state TASK_PATH "$TP" cm01-taskpath
@@ -1296,7 +1297,7 @@ test_dr_ad_18() { # [v4.5 보충 14] 서로 다른 세션 8개가 같은 작업 
   local n=8 i c sid
   for i in $(seq 1 "$n"); do
     sid="${SID}c$i"
-    printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$TP" > "$STATE_DIR/$sid"
+    printf 'SCHEMA=5\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$TP" > "$STATE_DIR/$sid"
     c=$(printf '%s' abcdefgh | cut -c "$i")
     { printf 'S%s-' "$i"; head -c 300000 /dev/zero | tr '\0' "$c"; printf -- '-E%s' "$i"; } > "$SANDBOX/ans$i"
     printf -- '- 답: %s\n' "$(cat "$SANDBOX/ans$i")" > "$SANDBOX/pat$i"
@@ -1833,7 +1834,7 @@ DR_LI_PREFIX='[게이트] 직전 세션의 작업 폴더에 커밋되지 않은 
 dr_li_line() { printf '%s%s — 사용자에게 이어갈지 물으세요(이어가기 / 기록만 커밋 / 되돌리기).' "$DR_LI_PREFIX" "$1"; }
 dr_prev() { # <sid> <TASK_PATH 줄 값|-(줄 없음)> <몇 초 전> — 다른 세션의 상태파일(mtime 지정)
   local f="$STATE_DIR/$1"
-  { echo SCHEMA=4; echo MODE=auto; echo SPEC=1; echo PENDING_GATE=0; echo DEBT=0
+  { echo SCHEMA=5; echo MODE=auto; echo SPEC=1; echo PENDING_GATE=0; echo DEBT=0
     if [ "$2" != "-" ]; then echo "TASK_PATH=$2"; fi; } > "$f"
   touch -d "@$(( $(dr_now) - $3 ))" "$f"
 }
@@ -1956,7 +1957,7 @@ test_dr_li_05() { # [v4.6 I4] 세션 id 꼴이 아닌 것(확장자 있는 파�
   dr_legacy_init
   local dirty clean k fut; dirty=$(dr_task_dir x-dirty); clean=$(dr_task_dir x-clean); dr_commit_task "$clean"
   fut="@$(( $(dr_now) + 1000 ))"     # 미끼는 미래 시각 — 훅이 실행 중 만드는 파일보다도 최근이게
-  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$dirty" > "$SANDBOX/target-state"
+  printf 'SCHEMA=5\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\n' "$dirty" > "$SANDBOX/target-state"
   for k in symlink ext-compact ext-reread dotfile directory; do
     dr_li05_clear
     dr_prev prevReal-5 "$clean" 500

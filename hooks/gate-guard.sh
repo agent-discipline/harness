@@ -4,7 +4,7 @@
 # stdin JSON: {hook_event_name, tool_name, tool_input:{file_path,command}, cwd, session_id, ...}
 #
 # 정책 (core v4 §1 — 게이트 상태 전이 SPEC→MODE):
-#   상태: <project>/.claude/lazymode/<session_id> — SCHEMA=4 flat KEY=value(state-lib.sh 소유).
+#   상태: <project>/.claude/lazymode/<session_id> — SCHEMA=5 flat KEY=value(state-lib.sh 소유).
 #   키: MODE ∈ {UNSET,auto,lazy} · SPEC(명세 합의) · PENDING_GATE(lazy) · DEBT(긴급 빚) · TASK_PATH.
 #   - session_id 없음(빈·허용 외 문자 → sanitize 빈 문자열) → inert(exit 0). 롤아웃 안전(fail-open — 세션 식별 불가 시 강제 못 함).
 #   - **L0/L1 분류를 상태검증보다 먼저** 한다: L0(문서 등)는 상태가 손상돼도 상태검증 없이 즉시 통과 —
@@ -323,15 +323,38 @@ if [ "$GIT_COMPONENT" != "1" ] && classify_l0l1 "$CFILE"; then
 fi
 # 여기 도달 = L1 (GIT_COMPONENT=1 원본 .git 경로 포함)
 
-# ── L1 전용: reset-pending 인계 → 상태 확정(부재→시드·손상→격리) → 게이트 ──
-# task-mode-guard 의 리셋이 실패했으면 marker 가 남아 있다 — 여기서 리셋을 재시도하고, 실패 시 차단(fail-closed).
+# ── L1 전용: 상태 확정(부재→시드·손상→격리) → reset-pending 인계 → 게이트 ──
+# 차례 = 검증 → 인계(set-state 와 같다): 인계가 부르는 state_task_register 는 SCHEMA≠5 면 쓰지 않으므로, 옛 꼴 파일은 먼저
+#   격리돼 UNSET SCHEMA=5 가 된 뒤 그 위에 표지의 폴더가 등록된다(격리 직후의 등록은 합의를 만들지 않는다).
+# rc 1 = 판정 불가(flock 획득 실패·재생성/격리 실패) → C2: Pre 차단, Post 경고+통과. 표지가 남아 있으면 문구에 알린다.
+if ! state_ensure_valid "$STATE"; then
+  RP_WAIT=""; [ -e "$STATE.reset-pending" ] && RP_WAIT=" · reset-pending 인계 대기"
+  if [ "$EVENT" = "PreToolUse" ]; then
+    echo "[gate-guard] 상태 검증 실패(flock 획득 불가 또는 재생성/격리 실패)${STATE_ENSURE_REASON:+ (원인: $STATE_ENSURE_REASON)}${RP_WAIT} — 안전을 위해 차단(fail-closed). .claude/lazymode/$SESSION_ID 를 확인하세요. (C2: flock 실패=차단)" >&2
+    exit 2
+  fi
+  echo "[gate-guard] 경고: 상태 검증 실패${STATE_ENSURE_REASON:+ (원인: $STATE_ENSURE_REASON)}${RP_WAIT} — 모드 게이트를 적용 못 했습니다(상태 미갱신). .claude/lazymode/$SESSION_ID 확인." >&2
+  exit 0
+fi
+
+# task-mode-guard 의 리셋이 실패했으면 표지가 남아 있다 — 여기서 대신 끝내고, 실패 시 차단(fail-closed).
+#   표지를 **전체로** 읽는다(첫 줄만 읽으면 여러 줄 표지의 앞 조각을 새 폴더로 등록해 지금 작업의 합의가 보관 줄로 산다).
+#   한 줄(끝 개행 하나는 있어도 없어도 됨)·비지 않은 절대 경로·CR 없음 → state_task_register: rc 0 등록 · 10 지금 작업 ·
+#   11 보관된 작업(10·11 은 상태 무변경) 이면 표지 삭제. 그 밖(빈 표지·여러 줄·상대 경로·CR·읽기 실패) → 지금 작업만 리셋
+#   (MODE UNSET SPEC 0 PENDING_GATE 0 — TASK_PATH 그대로·보관 없음). 실패(rc 1·6·state_set 실패)는 표지를 남기고 차단.
 if [ -e "$STATE.reset-pending" ]; then
-  RP_TP=$(head -1 "$STATE.reset-pending" 2>/dev/null || true)   # marker 내용 = 새 작업 폴더 (빈 값 허용 — 구 marker)
-  RP_ARGS=(MODE UNSET SPEC 0 PENDING_GATE 0)
-  [ -n "$RP_TP" ] && RP_ARGS+=(TASK_PATH "$RP_TP")              # TASK_PATH 도 인계(긴급 log.md 판정 정합 — I2)
+  RP_BODY=$(cat -- "$STATE.reset-pending" 2>/dev/null; printf x); RP_BODY="${RP_BODY%x}"   # 끝 개행까지 그대로
+  RP_LINE="${RP_BODY%$'\n'}"
+  RP_FAIL=0
+  case "$RP_LINE" in
+    *$'\n'*|*$'\r'*) state_set "$STATE" MODE UNSET SPEC 0 PENDING_GATE 0 || RP_FAIL=1 ;;
+    /*) RP_RC=0; state_task_register "$STATE" "$RP_LINE" || RP_RC=$?
+        case "$RP_RC" in 0|10|11) ;; *) RP_FAIL=1 ;; esac ;;
+    *) state_set "$STATE" MODE UNSET SPEC 0 PENDING_GATE 0 || RP_FAIL=1 ;;
+  esac
   # 2>/dev/null 금지(L3-03): state-lib 의 "보호 미보장" 경고까지 삼켜 원인이 사라진다.
-  if state_set "$STATE" "${RP_ARGS[@]}"; then
-    rm -f "$STATE.reset-pending" 2>/dev/null || true   # 인계 성공 — 아래 정상 게이트(UNSET→SPEC 질문)로
+  if [ "$RP_FAIL" = 0 ]; then
+    rm -f "$STATE.reset-pending" 2>/dev/null || true   # 인계 성공 — 아래 정상 게이트로
   else
     if [ "$EVENT" = "PreToolUse" ]; then
       echo "[gate-guard] 새 작업 리셋 미완(reset-pending)${STATE_ENSURE_REASON:+ (원인: $STATE_ENSURE_REASON)} — 상태 갱신이 계속 실패해 안전 차단(fail-closed). .claude/lazymode/$SESSION_ID 권한·lock 을 확인하세요." >&2
@@ -340,16 +363,6 @@ if [ -e "$STATE.reset-pending" ]; then
     echo "[gate-guard] 경고: reset-pending 인계 실패(PostToolUse)${STATE_ENSURE_REASON:+ (원인: $STATE_ENSURE_REASON)} — 상태 미갱신." >&2
     exit 0
   fi
-fi
-
-# rc 1 = 판정 불가(flock 획득 실패·재생성/격리 실패) → C2: Pre 차단, Post 경고+통과.
-if ! state_ensure_valid "$STATE"; then
-  if [ "$EVENT" = "PreToolUse" ]; then
-    echo "[gate-guard] 상태 검증 실패(flock 획득 불가 또는 재생성/격리 실패)${STATE_ENSURE_REASON:+ (원인: $STATE_ENSURE_REASON)} — 안전을 위해 차단(fail-closed). .claude/lazymode/$SESSION_ID 를 확인하세요. (C2: flock 실패=차단)" >&2
-    exit 2
-  fi
-  echo "[gate-guard] 경고: 상태 검증 실패${STATE_ENSURE_REASON:+ (원인: $STATE_ENSURE_REASON)} — 모드 게이트를 적용 못 했습니다(상태 미갱신). .claude/lazymode/$SESSION_ID 확인." >&2
-  exit 0
 fi
 
 MODE=$(state_get "$STATE" MODE)
@@ -444,7 +457,7 @@ set_pending() {
 #     실패 방향(명세 실패 정책 11-22): 알림이 **빠지는 일은 없게**, 드물게 한 번 더 뜨는 것은 받아들인다 — 그래서 순서가
 #     준비(임시 파일) → 출력 → 확정(이름 바꾸기)이고 되돌리기 단계가 없다. 경고는 실패한 단계 낱말 하나로 구분한다.
 #   기억 = 상태 디렉토리의 사이드카 <sid>.worker-notice — 줄마다 이미 알린 TASK_PATH 값 하나(빈 줄 = "폴더 없음").
-#     세션 ID 가 이름에 있으니 다른 세션은 따로 센다. 상태파일(SCHEMA=4·set-state 키)은 건드리지 않는다.
+#     세션 ID 가 이름에 있으니 다른 세션은 따로 센다. 상태파일(SCHEMA=5·set-state 키)은 건드리지 않는다.
 #     잠금 = <sidecar>.lock flock(-w 2 — 기존 사이드카 관례). 쓰기 = temp+mv(원자 — 부분 줄 잔재 없음).
 #     잠금 파일은 **없을 때만 배타 생성**(noclobber `>` — 없는 경로엔 O_EXCL 이라 심링크를 따라 바깥에 만들지 않는다)하고
 #     **읽기 전용으로 연다**(`9<` — flock 은 읽기 전용 fd 에도 걸린다. `>>` 로 열면 검사와 열기 사이에 심링크로 바뀐
