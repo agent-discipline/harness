@@ -113,7 +113,7 @@
 ## 7. 문서·기록
 
 - 작업 폴더 `docs/plans/YYYY-MM-DD/작업명/` = **requirement-spec.md + log.md** 2파일(`templates/`) + 훅이 덧붙이는 `decisions.md`(선택 질문·답 — 손대지 않는다). log는 발생 시점 append(사건마다 제목 한 줄+불릿 — 사후 재구성 금지) + 리뷰 ledger + 생략한 검증(빚 정본) + 완료 요약.
-- **저장 위치 = 변경된 프로젝트**(cwd 아님). 상위 repo에는 roll-up 1줄만. 대상이 docs를 gitignore하면 로컬-only 기록으로 인정. **세션 재개** = 최신 작업 폴더의 spec 승인 상태 + log 마지막 행 + `decisions.md` + `docs/plans/NEXT.md`부터.
+- **저장 위치 = 변경된 프로젝트**(cwd 아님). 상위 repo에는 roll-up 1줄만. 대상이 docs를 gitignore하면 로컬-only 기록으로 인정. **세션 재개** = 최신 작업 폴더의 spec 승인 상태 + log 마지막 사건 + `decisions.md` + `docs/plans/NEXT.md`부터.
 - **압축 뒤 재독**: 맥락이 압축되면 작업 폴더의 spec·log·decisions.md를 메인이 전체 Read(offset·limit 없이) 한 뒤 진행한다(그 전까지 gate-guard가 L1 쓰기를 막는다).
 - **남은 기록**: 세션 시작 때 "직전 세션의 작업 폴더에 커밋되지 않은 변경" 알림을 보면 사용자에게 이어가기 / 기록만 커밋 / 되돌리기 중 하나를 묻는다 — 되돌리기는 사용자가 고른 뒤에만.
 - **고정 지시(절차 규칙)**: 대화에서 나온 계속 지켜야 하는 행동 지시(응답 언어 등)는 사용자 확인 뒤 `~/.claude/standing-instructions.md`에 올린다 — 매 턴 재주입된다.
