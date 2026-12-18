@@ -229,12 +229,16 @@ state_init() {
 #   - 다중 쌍은 **한 flock 안 원자 1회**로 반영(태스크 리셋 등 트랜잭션 갱신 — 부분갱신 창 없음).
 #   - SCHEMA 라인은 항상 1행으로 유지(재구성 시 선두 고정). 파일 없으면 SCHEMA+UNSET 기본값 시드 후 키 반영.
 #   - 파서/쓰기 모두 sed 치환 대신 grep -v 재구성(값의 특수문자·구분자 escape 문제 회피 — 예: TASK_PATH 경로).
+#   - 키·값에 개행(\n)·CR(\r)이 하나라도 있으면 아무것도 쓰지 않고 rc 2(값에 줄을 실어 상태 파일에 꾸민 줄을 끼워 넣는 길을 막는다).
 # 반환 비-0 = 갱신 실패(호출측 fail-closed 판단 근거). 인자 홀수(쌍 불일치)면 비-0.
 state_set() {
   local p="$1"; shift
-  local dir lock keyre="SCHEMA" i n _ed_rc
+  local dir lock keyre="SCHEMA" i n _ed_rc _arg
   n=$#
   [ "$n" -ge 2 ] && [ $((n % 2)) -eq 0 ] || return 2   # 최소 한 쌍 + 짝수 인자
+  for _arg in "$@"; do
+    case "$_arg" in *$'\n'*|*$'\r'*) return 2 ;; esac  # 디렉토리·잠금·임시 파일보다 앞 — 거부 시 아무것도 만들지 않는다
+  done
   dir=$(dirname -- "$p"); lock="$p.lock"
   local -a pairs=("$@")
   # 제외 regex = SCHEMA + 모든 대상 key (짝수 인덱스)

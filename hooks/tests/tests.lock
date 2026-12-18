@@ -11,7 +11,7 @@ e2f784d96758c2257ef81e4d524d9e0412808385e99305095a269e9d9dcc0585  cases/misc-gua
 cfa16c7f4d638ce37d9a94a6df8d302bbf32c350be93c80c3294c0d3ec12a98b  cases/req-check-writer.sh
 6bc72a4f5f814aaa5fc66dc619b111d6a4baafdf48dc41f62253c64ef1b94b4b  cases/req-check.sh
 4a8d45155c4c337e8dca574a8e6b3230188b627fc9664c04e34956624f1c1b1e  cases/sidecar-docsroot.sh
-90897bfb9e7914f528fb039a2d6a31d2263a7e03faa0498dd8fbb25bbd4c52a3  cases/state-schema.sh
+08889948c8905ea694ec6fa2d9e991a26faee99b58dd74323c2b1ecccb37edaf  cases/state-schema.sh
 743be2a1d315b3d1d75ca0c75d1ccbbb8e4e34cefcd5816c6929794375628444  cases/worker-notice.sh
 0e455c60201dc0d2d6eef74dd569298a2b7ac92a33b8094850b616382bee2f3b  fixtures/legacy-2f07fb0/gate-guard.sh
 8e4a126b122c216e10d1a6c3f983e2e7554fadeff4cf674f6a31956f8eaa6478  fixtures/legacy-2f07fb0/state-lib.sh
@@ -522,6 +522,12 @@ d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legac
 # test: test_ss_18
 # test: test_ss_19
 # test: test_ss_20
+# test: test_ss_21
+# test: test_ss_22
+# test: test_ss_23
+# test: test_ss_24
+# test: test_ss_25
+# test: test_ss_26
 # test: test_st_01
 # test: test_st_02
 # test: test_st_03

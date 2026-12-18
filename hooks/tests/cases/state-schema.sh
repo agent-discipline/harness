@@ -230,3 +230,77 @@ test_ss_20() { # [v4] SPEC 만 유실 → quarantine + UNSET + 차단 (SPEC 도 
   assert_exit 2 spec-loss-block
   _assert_quarantined_to_unset spec-loss
 }
+
+# ── state_set 인자 검증: 키·값에 개행(\n)·CR(\r)이 하나라도 있으면 아무것도 쓰지 않고 rc 2
+#   (값에 "\nPARKED=1 auto 0 /x" 같은 줄을 실어 상태 파일에 꾸민 줄을 끼워 넣는 길을 막는다)
+# 거부 뒤 공통 확인: rc 2 · 상태 파일 바이트 동일 · 끼워 넣으려던 줄 없음 · 잠금·임시 파일 찌꺼기 없음.
+_assert_state_set_rejected() { # <rc> <before-copy> <injected-fixed-string> <assert-prefix>
+  [ "$1" = "2" ] || { echo "  [dbg] rc=$1"; fail "$4-rc"; }
+  cmp -s "$2" "$STATE" || { echo "  [dbg] state=$(head -c 240 "$STATE" | tr '\n\r' '|^')"; fail "$4-bytes-changed"; }
+  assert_file_not_contains "$STATE" "$3" "$4-injected-line"
+  [ ! -e "$STATE.lock" ] || fail "$4-lock-left"
+  local n; n=$(find "$STATE_DIR" -maxdepth 1 -name '.state.*' | wc -l)
+  [ "$n" = "0" ] || { echo "  [dbg] temp=$n"; fail "$4-temp-left"; }
+}
+
+test_ss_21() { # state_set 값에 개행 → rc 2, 상태 파일 바이트 그대로, 꾸민 줄 없음
+  source "$HOOKS_DIR/state-lib.sh"
+  write_state auto
+  cp "$STATE" "$SANDBOX/before"
+  local rc=0
+  state_set "$STATE" MODE $'auto\nPARKED=1 auto 0 /x' || rc=$?
+  _assert_state_set_rejected "$rc" "$SANDBOX/before" 'PARKED=1' nl-val
+}
+
+test_ss_22() { # state_set 값에 CR → rc 2, 상태 파일 바이트 그대로
+  source "$HOOKS_DIR/state-lib.sh"
+  write_state auto
+  cp "$STATE" "$SANDBOX/before"
+  local rc=0
+  state_set "$STATE" MODE $'auto\rPARKED=1 auto 0 /x' || rc=$?
+  _assert_state_set_rejected "$rc" "$SANDBOX/before" 'PARKED=1' cr-val
+}
+
+test_ss_23() { # state_set 키에 개행 → rc 2, 상태 파일 바이트 그대로
+  source "$HOOKS_DIR/state-lib.sh"
+  write_state auto
+  cp "$STATE" "$SANDBOX/before"
+  local rc=0
+  state_set "$STATE" $'TASK_PATH\nPARKED' 1 || rc=$?
+  _assert_state_set_rejected "$rc" "$SANDBOX/before" 'PARKED' nl-key
+}
+
+test_ss_24() { # 여러 쌍 중 뒤 쌍에만 개행 → 전체 거부(앞 쌍도 반영되지 않음)
+  source "$HOOKS_DIR/state-lib.sh"
+  write_state auto 0 0 1                               # SPEC=1 · DEBT=0
+  cp "$STATE" "$SANDBOX/before"
+  local rc=0
+  state_set "$STATE" DEBT 1 TASK_PATH $'/x\nPARKED=1 auto 0 /x' || rc=$?
+  _assert_state_set_rejected "$rc" "$SANDBOX/before" 'PARKED=1' multi
+  assert_state DEBT 0 multi-front-pair-not-applied
+  assert_file_not_contains "$STATE" 'TASK_PATH=' multi-back-key-absent
+}
+
+test_ss_25() { # 파일이 없을 때 개행 값 → rc 2, 상태 파일이 생기지 않음, 잠금·임시 파일 없음
+  source "$HOOKS_DIR/state-lib.sh"
+  rm -f "$STATE"
+  local rc=0
+  state_set "$STATE" MODE $'auto\nPARKED=1 auto 0 /x' || rc=$?
+  [ "$rc" = "2" ] || { echo "  [dbg] rc=$rc"; fail absent-rc; }
+  [ ! -e "$STATE" ] || fail absent-file-created
+  [ ! -e "$STATE.lock" ] || fail absent-lock-left
+  local n; n=$(find "$STATE_DIR" -maxdepth 1 -name '.state.*' | wc -l)
+  [ "$n" = "0" ] || { echo "  [dbg] temp=$n"; fail absent-temp-left; }
+}
+
+test_ss_26() { # 반대 사례: 개행·CR 없는 값(공백·=·탭·한글·빈 문자열)은 rc 0으로 쓰이고 그대로 읽힌다
+  source "$HOOKS_DIR/state-lib.sh"
+  write_state auto
+  local v=$'/a b/c=d\te/한글 폴더' rc=0
+  state_set "$STATE" TASK_PATH "$v" X_EMPTY "" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail plain-rc; }
+  [ "$(state_get "$STATE" TASK_PATH)" = "$v" ] || { echo "  [dbg] got=$(state_get "$STATE" TASK_PATH)"; fail plain-value; }
+  assert_single_line X_EMPTY plain-empty-key
+  assert_state X_EMPTY "" plain-empty-value
+  assert_state MODE auto plain-other-keys-kept
+}
