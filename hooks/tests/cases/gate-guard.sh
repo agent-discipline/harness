@@ -1145,3 +1145,107 @@ test_gt_103() { # [U5 · 7.4 · 6 (c)] 1단계 워커 판정 = 메인의 지금 
   printf '%s' "$HOOK_STDERR" | grep -qF 'SPEC=0' || { _gt_wdbg; fail w1-after-register-spec0-msg; }
   grep -qxF "PARKED=1 auto 0 $a" "$STATE" || fail w1-a-parked     # U5: a 의 합의는 보관(돌아가면 a 워커가 이어 쓴다 — 6 (c) (i))
 }
+
+# ═══ RK-FIX1 · Bash 분기 리뷰 재현 고치기 (R11 워커 차단·메인 승인 창의 이름 판정 · 잘못 막지 않기 · 상태 파일 Bash 쓰기 · 문구) ═══
+#   이름 판정 = 정규화한 명령에서 대소문자 무시로 `set-st` 조각(앞 글자 조건은 아래). 워커 차단 = 이름 + 기록 하위 명령 낱말이 명령 어디든.
+#   이름 = 바로 앞 글자가 영문자가 아닌 `set-st`(reset-stats · reset-state 안의 set-st 는 이름이 아니다).
+#   이름 쪼개기(SPLIT) = $·백틱이 든 낱말이 그 이름 조각을 담고 `set-state` 전체는 담지 않을 때만.
+test_gt_110() { # [RK-FIX1 · R11] 워커: 하위 명령이 리디렉션 뒤·find -exec·git alias 안에 있어도 이름 + 기록 낱말이 명령 어디든 있으면 막힌다(exit 2)
+  _gt_bbase
+  _gt_worker_block_all rk-wk-anywhere \
+    'bash ~/.claude/hooks/set-state.sh 2>&1 spec-approved' \
+    'bash ~/.claude/hooks/set-state.sh </dev/null gate-pass' \
+    'bash ~/.claude/hooks/set-state.sh >/tmp/o task-close /x' \
+    'find ~/.claude/hooks -name set-state.sh -exec bash {} spec-approved \;' \
+    "git -c alias.s='!bash ~/.claude/hooks/set-state.sh' s spec-approved"
+  # 대조군: 기록 낱말 없이 이름만(조회·읽기), 기록 낱말만 있고 이름이 없는 검색은 통과
+  _gt_worker_pass_all rk-wk-anywhere-ctl \
+    'bash ~/.claude/hooks/set-state.sh tasks 2>&1' \
+    'find ~/.claude/hooks -name set-state.sh -exec cat {} \;' \
+    'grep -n spec-approved docs/x.md'
+}
+
+test_gt_111() { # [RK-FIX1 · R11] 워커: 이름을 대문자·글롭([e]·*·?)으로 써도 막힌다(exit 2)
+  _gt_bbase
+  _gt_worker_block_all rk-wk-name \
+    'bash ~/.claude/hooks/SET-STATE.sh spec-approved' \
+    'bash ~/.claude/hooks/set-stat[e].sh spec-approved' \
+    'bash ~/.claude/hooks/set-st*.sh mode auto' \
+    'bash ~/.claude/hooks/set-state.s? gate-pass'
+  # 대조군: 같은 이름 꼴이라도 기록 낱말이 없으면(조회·값 없는 mode) 통과
+  _gt_worker_pass_all rk-wk-name-ctl \
+    'bash ~/.claude/hooks/SET-STATE.sh tasks' \
+    'cat ~/.claude/hooks/set-st*.sh' \
+    'bash ~/.claude/hooks/set-stat[e].sh mode'
+}
+
+test_gt_112() { # [RK-FIX1 · R11] 메인: 이름을 대소문자 섞어·글롭으로 쓴 task-switch 도 승인 창(ask · exit 0)
+  _gt_bbase
+  _gt_main_ask_all rk-main-name-ask \
+    'bash ~/.claude/hooks/Set-State.sh task-switch /x' \
+    'bash ~/.claude/hooks/set-st*.sh task-switch /x'
+  # 대조군: 같은 이름 꼴의 task-close · tasks 는 묻지 않는다(10.1절 11)
+  _gt_main_no_ask_all rk-main-name-ctl \
+    'bash ~/.claude/hooks/Set-State.sh task-close /x' \
+    'bash ~/.claude/hooks/Set-State.sh tasks'
+}
+
+test_gt_113() { # [RK-FIX1 · 잘못 막지 않기] $변수 낱말에 -status·reset-·asset- 가 있어도 워커는 통과, 메인은 묻지 않는다
+  _gt_bbase
+  local cmds=(
+    'cat "$OUT/job-status.json"'
+    'curl -s "$API/orders/123/payment-status"'
+    'bash "$ROOT/scripts/reset-db.sh"'
+    'cp $SRC/reset-password.ts src/'
+    'cp $SRC/asset-manifest.json dist/'
+    'S=.claude/lazymode/abc; cat "$S.reset-pending"'
+    'bash $DIR/get-state.sh'
+    'cat "$X/list-states.json"'
+    'bash "$ROOT/scripts/reset-state.sh"'
+    'cat reset-stats.txt; echo $HOME'
+  )
+  _gt_worker_pass_all rk-fp-worker "${cmds[@]}"
+  _gt_main_no_ask_all rk-fp-main "${cmds[@]}"
+  # 짝(좁힌 SPLIT 이 계속 서는 꼴): 앞 글자가 영문자가 아닌 set-st 조각을 $ 낱말로 쪼갠 이름은 워커 차단 · 메인 승인 창
+  #   남는 한계(assert 하지 않음): set-st 조각 앞을 변수로 만드는 꼴(`se${x}t-state.sh`)은 이름 조각이 없어 서지 않는다.
+  _gt_worker_block_all rk-fp-split-worker \
+    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
+    'bash hooks/set-st${x}ate.sh gate-pass'
+  _gt_main_ask_all rk-fp-split-main \
+    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
+    'bash hooks/set-st${x}ate.sh gate-pass'
+}
+
+test_gt_114() { # [RK-FIX1 · 문구] 워커 차단 문구는 set-stat[e] 를 권하지 않고 set.state 꼴을 권한다 — 그 권고 꼴은 워커에게 실제로 통과한다
+  _gt_bbase
+  local c='bash ~/.claude/hooks/set-state.sh spec-approved'
+  _gt_brun "$(_gt_bj "$c" w1)"; _gt_expect_worker_block "$c" rk-msg-block
+  if printf '%s' "$HOOK_STDERR" | grep -qF 'set-stat[e]'; then _gt_bdbg "$c"; fail rk-msg-no-bracket; fi
+  printf '%s' "$HOOK_STDERR" | grep -qF 'set.state' || { _gt_bdbg "$c"; fail rk-msg-dot; }
+  _gt_worker_pass_all rk-msg-advice-pass "grep -rn 'set.state' hooks/"
+  _gt_main_no_ask_all rk-msg-advice-main "grep -rn 'set.state' hooks/"
+}
+
+test_gt_115() { # [RK-FIX1 · 상태 파일 Bash 쓰기] >| · 경로 안 빈 따옴표 · 대문자 경로(.CLAUDE · LAZYMODE)로 써도 막힌다(exit 2 · 바이트 그대로)
+  _gt_bbase
+  local c i=0
+  for c in \
+    "printf 'PARKED=1 auto 0 /x\\n' >| .claude/lazymode/$SID" \
+    "echo x >> .claude/lazy''mode/$SID" \
+    "echo x >> .claude/lazy\"\"mode/$SID" \
+    "printf 'SPEC=1\\n' >> $REPO/.CLAUDE/lazymode/$SID" \
+    "echo x > .claude/LAZYMODE/$SID"; do
+    i=$((i+1)); _gt_brun "$(_gt_bj "$c")"; _gt_expect_state_write_block "$c" rk-sw-block-$i
+  done
+  # 대조군: 같은 경로 꼴의 읽기와 진짜 set-state 실행은 통과
+  i=0
+  for c in \
+    "cat .claude/lazymode/$SID" \
+    "cat .claude/lazy''mode/$SID" \
+    "cat .claude/LAZYMODE/$SID" \
+    "bash ~/.claude/hooks/set-state.sh gate-pass .claude/lazymode/$SID 2>&1"; do
+    i=$((i+1)); _gt_brun "$(_gt_bj "$c")"
+    [ "$HOOK_EXIT" = "0" ] || { _gt_bdbg "$c"; fail "rk-sw-ctl-pass-$i"; }
+    if printf '%s' "$HOOK_STDERR" | grep -q '훅 소유'; then _gt_bdbg "$c"; fail "rk-sw-ctl-no-msg-$i"; fi
+  done
+}

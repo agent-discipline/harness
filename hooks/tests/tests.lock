@@ -4,7 +4,7 @@ f211184fe40bf182b2453af9fc525cf43388617c551186c7e0bb75509f49e112  cases/codex-sc
 163cc6467fc64063384e290106f40e470348084750c6ddcd79a256ca5380398a  cases/decision-reread.sh
 fb1a0620661f25255445203787eaada0c0cb6421af0a21ce5c7dee1f4d4e49b6  cases/deploy-core-size.sh
 dbb769f9ba80c4318fa9b4278328373249d990124dc18f87834a19d34791fe04  cases/detect-layer.sh
-becf078dadf7cb839723732808779fed5a7c41f7dcae02389665122e02a1b031  cases/gate-guard.sh
+0b72ad1a869250304b0d5e27df127a61ba27ee292f7f7decdf2c67e7d4b958a0  cases/gate-guard.sh
 b8f9275979d0bddaad36acc8ccc418fb5c97ce48c5520982edb82d6ef167466b  cases/git-guard.sh
 249855a1c8774c206479d28b350b3b757ef6f59c6e3a2eb3534b98b95f781c23  cases/misc-guards.sh
 d79ee67ce308dd7ae4d2face60e50951af8f7d7b8e0a9bb55e9e47152f687278  cases/req-check-gate.sh
@@ -277,6 +277,12 @@ d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legac
 # test: test_gt_102
 # test: test_gt_103
 # test: test_gt_11
+# test: test_gt_110
+# test: test_gt_111
+# test: test_gt_112
+# test: test_gt_113
+# test: test_gt_114
+# test: test_gt_115
 # test: test_gt_12
 # test: test_gt_13
 # test: test_gt_14

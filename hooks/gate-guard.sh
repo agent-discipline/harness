@@ -219,11 +219,18 @@ classify_l0l1() { # <canonical file> → rc 0(L0) / 1(L1)
 # 판정 도우미는 bash 매개변수 확장과 [[ =~ ]] 만 쓴다 — 모든 Bash 호출마다 돌므로 외부 명령·$(…) 서브셸을 더하지 않는다.
 BC_NL=$'\n'
 BC_LINECONT=$'\\\n'   # 줄 잇기(역슬래시+개행). 패턴을 변수에 담는다 — "${c//$'\\\n'/}" 는 /bin/bash 3.2 에서 아무것도 지우지 않는다.
-# 판정 조각(설계 4.4 표). OLD·VERBMETA 는 줄마다(bc_line_match), META 낱말·HAS 는 명령 전체에서 본다.
-BC_OLD='set-state\.sh[[:space:]]+(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|mode[[:space:]]+(auto|lazy))'
+# 판정 조각(설계 4.4 표). RECWORD·VERBMETA 는 줄마다(bc_line_match), META 낱말·HAS 는 명령 전체에서 본다.
+# 이름(HAS)은 대소문자를 가리지 않고, 바로 앞 글자가 영문자가 아닌(또는 맨 앞인) `set-st` 조각으로 본다 — 대소문자 무시 파일시스템의
+#   SET-STATE.sh 와 글롭 이름(set-stat[e].sh · set-st*.sh · set-state.s?)이 같은 파일을 부른다. reset-stats · reset-state 안의 것은 이름이 아니다.
+#   bash 3.2 에 ${v,,} 가 없고 nocasematch 는 다른 판정까지 바꾸므로 글자 묶음으로 쓴다. 두 꼴은 case 에서 `$BC_NAME_HEAD|$BC_NAME_MID)` 로 함께 쓴다.
+BC_NAME_HEAD='[sS][eE][tT]-[sS][tT]*'
+BC_NAME_MID='*[![:alpha:]][sS][eE][tT]-[sS][tT]*'
+BC_RECWORD='(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|mode[[:space:]]+(auto|lazy))'   # 기록 하위 명령 — 이름과 같은 줄 어디든
 BC_VERBMETA='set-state\.sh[[:space:]]+[^[:space:];|&]*[][$`{}*?]'
 BC_METAWORD='(^|[^[:alnum:]_])(xargs|eval)([^[:alnum:]_]|$)'
-BC_STATEWRITE='(sed([[:space:]]+-[a-zA-Z]+)*[[:space:]]+-i[^|;&]*\.claude/lazymode|(^|[|;&[:space:]])(tee|mv|cp|rm|truncate)[[:space:]][^|;&]*\.claude/lazymode|>[[:space:]]*[^|;&[:space:]]*\.claude/lazymode)'   # 옛 grep -E 식 그대로
+BC_LAZYDIR='\.[cC][lL][aA][uU][dD][eE]/[lL][aA][zZ][yY][mM][oO][dD][eE]'   # 상태 디렉토리 — 대소문자 무시 파일시스템의 .CLAUDE/LAZYMODE 도 같은 곳
+BC_STATEWRITE="(sed([[:space:]]+-[a-zA-Z]+)*[[:space:]]+-i[^|;&]*$BC_LAZYDIR|(^|[|;&[:space:]])(tee|mv|cp|rm|truncate)[[:space:]][^|;&]*$BC_LAZYDIR|>[[:space:]]*[^|;&[:space:]]*$BC_LAZYDIR)"
+BC_CLOBBER='>|'   # 덮어쓰기 리디렉션 — | 로 조각을 나누기 전에 > 로 바꾼다
 BC_SETSTATE_RUN='^[[:space:]]*(([^[:space:]]*/)?(bash|sh|zsh)[[:space:]]+)?[^[:space:]<>]*set-state\.sh([[:space:]]+[^[:space:]<>]+)*[[:space:]]*$'
 bash_cmd_normalize() { # <명령> → BC_N: ① 줄 잇기를 지우고 ② " ' \ 를 모두 지운다(결과는 전역 — 서브셸을 띄우지 않으려고)
   local c="${1//"$BC_LINECONT"/}"
@@ -238,26 +245,40 @@ bc_line_match() { # <정규식> <글자> — 개행으로 나뉜 줄 가운데 �
     rest="${rest#*"$BC_NL"}"
   done
 }
-bc_split() { # <N> — SPLIT: 공백으로 가른 낱말 가운데 $·백틱이 있고 set-·-stat 를 담고 set-state 는 담지 않는 것이 있으면 rc 0
+bc_name_recword() { # <N> — 이름(BC_NAME_*)과 기록 하위 명령 낱말(BC_RECWORD)이 같은 줄에 있으면 rc 0. 낱말의 자리는 보지 않는다 —
+  #   2>&1 · </dev/null 뒤, find -exec bash {} 뒤, git alias 안에 있어도 set-state 의 인자가 될 수 있다.
+  local rest="$1" line
+  while :; do
+    line="${rest%%"$BC_NL"*}"
+    case "$line" in $BC_NAME_HEAD|$BC_NAME_MID) [[ $line =~ $BC_RECWORD ]] && return 0 ;; esac
+    [ "$line" = "$rest" ] && return 1
+    rest="${rest#*"$BC_NL"}"
+  done
+}
+bc_split() { # <N> — SPLIT: 공백으로 가른 낱말 가운데 $·백틱이 있고 이름 조각(BC_NAME_*)을 담고 set-state 전체는 담지 않는 것이 있으면 rc 0(대소문자 무시)
+  #   조각을 좁힌 까닭: 옛 set-·-stat 조각은 "$OUT/job-status" · "$ROOT/reset-db.sh" 같은 흔한 변수 경로를 막았다.
+  #   단순화: set-st 조각 앞을 변수로 만드는 꼴(se${x}t-state.sh)은 이름 조각이 없어 서지 않는다 — t-state 조각까지 보면 get-state·list-states 같은 변수 경로를 막는다. 그 꼴이 실제로 쓰이면 다시 본다.
   local w rc=1 noglob=0
   case $- in *f*) noglob=1 ;; esac
   set -f   # 낱말 가르기에서 glob 이 풀리지 않게
   for w in $1; do
     case "$w" in *'$'*|*'`'*) ;; *) continue ;; esac
-    case "$w" in *set-state*) ;; *set-*|*-stat*) rc=0; break ;; esac
+    case "$w" in
+      [sS][eE][tT]-[sS][tT][aA][tT][eE]*|*[![:alpha:]][sS][eE][tT]-[sS][tT][aA][tT][eE]*) ;;
+      $BC_NAME_HEAD|$BC_NAME_MID) rc=0; break ;;
+    esac
   done
   [ "$noglob" = 1 ] || set +f
   return "$rc"
 }
-bc_state_write_check() { # <원래 명령> — 조각(; | & 개행)마다 쓰기 꼴을 보고, 걸린 조각이 set-state 실행 조각이 아니면 exit 2
+bc_state_write_check() { # <정규화한 명령> — 조각(; | & 개행)마다 쓰기 꼴을 보고, 걸린 조각이 set-state 실행 조각이 아니면 exit 2
   local rest frag
-  rest="${1//"$BC_LINECONT"/}"
+  rest="${1//"$BC_CLOBBER"/>}"   # >| 의 | 로 조각이 갈려 > 뒤 경로를 잃지 않게
   rest="${rest//[;|&]/$BC_NL}"
   while :; do
     frag="${rest%%"$BC_NL"*}"
     if [[ $frag =~ $BC_STATEWRITE ]]; then
-      bash_cmd_normalize "$frag"
-      if ! [[ $BC_N =~ $BC_SETSTATE_RUN ]]; then
+      if ! [[ $frag =~ $BC_SETSTATE_RUN ]]; then
         echo "[gate-guard] 상태파일은 훅 소유 — Bash 쓰기(sed -i·tee·redirect·mv·rm 등)로 SPEC/MODE/DEBT 를 직접 바꾸는 것은 차단됩니다. 상태 기록은 'bash ~/.claude/hooks/set-state.sh <명령>' 이 유일한 경로입니다." >&2
         exit 2
       fi
@@ -279,22 +300,23 @@ if [ "$IS_BASH" = "1" ]; then
   # 불가(perl -pi·dd·변수 간접 리다이렉트 등은 미탐). 유일 기록 경로 준수는 절차 규칙이고, 이 패턴은 흔한 실수·편의 우회만 잡는다.
   # .events 예외는 두지 않는다(regex 토큰 경계≠셸 word-splitting 으로 우회가 생김을 리뷰 loop1 이 실증 — detect-layer 는
   # 훅 서브프로세스라 이 가드 대상이 아니다).
-  case "$B_CMD" in *.claude/lazymode*) bc_state_write_check "$B_CMD" ;; esac
+  # 진입은 정규화한 명령에서 대소문자 무시로 본다 — 원래 글자로 보면 .claude/lazy''mode · .CLAUDE/LAZYMODE 가 검사를 비켜 갔다.
   bash_cmd_normalize "$B_CMD"
-  B_HAS=0; case "$BC_N" in *set-state*) B_HAS=1 ;; esac
+  case "$BC_N" in *[lL][aA][zZ][yY][mM][oO][dD][eE]*) bc_state_write_check "$BC_N" ;; esac
+  B_HAS=0; case "$BC_N" in $BC_NAME_HEAD|$BC_NAME_MID) B_HAS=1 ;; esac
   B_META=0; case "$BC_N" in *'$'*|*'`'*) B_META=1 ;; esac   # SPLIT 은 $·백틱 낱말이 있어야 서므로 이것으로 먼저 거른다
   if [ -n "$B_AGENT" ]; then
-    # ③ 워커 차단(R11 · A2): OLD 또는 VERBMETA 또는 (HAS 그리고 META) 또는 SPLIT. 실행 꼴(env·bash·{ } 등)은 보지 않는다.
-    if { [ "$B_HAS" = 1 ] && { bc_line_match "$BC_OLD" "$BC_N" || bc_line_match "$BC_VERBMETA" "$BC_N" \
+    # ③ 워커 차단(R11 · A2): (이름과 기록 낱말이 같은 줄 어디든) 또는 VERBMETA 또는 (HAS 그리고 META) 또는 SPLIT. 실행 꼴(env·bash·{ } 등)은 보지 않는다.
+    if { [ "$B_HAS" = 1 ] && { bc_name_recword "$BC_N" || bc_line_match "$BC_VERBMETA" "$BC_N" \
            || [ "$B_META" = 1 ] || [[ $BC_N =~ $BC_METAWORD ]]; }; } \
        || { [ "$B_META" = 1 ] && bc_split "$BC_N"; }; then
-      echo "[gate-guard] 상태 기록은 메인만 — 워커는 set-state.sh 기록 명령(spec-approved·mode·emergency·debt-clear·gate-pass·task-switch·task-close)을 부르지 않는다. 조회는 \`set-state.sh tasks\`(변수 없이). set-state 글자와 \`\$\`·백틱·xargs·eval이 한 명령에 있으면 무엇을 부르는지 글자로 알 수 없어 막는다 — 읽기·검색이 목적이면 경로를 글자 그대로 쓰고 변수를 빼거나, 명령을 둘로 나누거나, 패턴을 \`set-stat[e]\`처럼 쓴다." >&2
+      echo "[gate-guard] 상태 기록은 메인만 — 워커는 set-state.sh 기록 명령(spec-approved·mode·emergency·debt-clear·gate-pass·task-switch·task-close)을 부르지 않는다. 조회는 \`set-state.sh tasks\`(변수 없이). set-state 이름(대소문자·글롭 꼴 포함)과 기록 하위 명령 낱말이 한 줄에 있거나, \`\$\`·백틱·xargs·eval과 한 명령에 있으면 무엇을 부르는지 글자로 알 수 없어 막는다 — 읽기·검색이 목적이면 경로를 글자 그대로 쓰고 변수를 빼거나, 명령을 둘로 나누거나, 검색 패턴을 \`set.state\`처럼 쓴다." >&2
       exit 2
     fi
   elif { [ "$B_HAS" = 1 ] && { case "$BC_N" in *task-switch*) true ;; *) false ;; esac \
            || bc_line_match "$BC_VERBMETA" "$BC_N" || [[ $BC_N =~ $BC_METAWORD ]]; }; } \
        || { [ "$B_META" = 1 ] && bc_split "$BC_N"; }; then
-    # ④ 메인 전환 승인 창(F2): (HAS 그리고 task-switch) 또는 VERBMETA 또는 SPLIT 또는 (HAS 그리고 xargs·eval 낱말).
+    # ④ 메인 전환 승인 창(F2): (HAS 그리고 task-switch) 또는 VERBMETA 또는 SPLIT 또는 (HAS 그리고 xargs·eval 낱말). HAS 는 BC_NAME_*(대소문자 무시 set-st).
     #   "HAS 그리고 META" 로는 묻지 않는다 — 메인의 실제 기록 꼴은 거의 늘 $ 를 담는다(PATH="$HOME/…"·$S). 하위 명령이
     #   글자 그대로면 set-state 는 그 하위 명령만 돌므로 뒤 인자의 메타는 전환을 만들 수 없다.
     B_REASON="[gate-guard] 지금 작업을 바꾸는 명령이거나, set-state 하위 명령을 글자 그대로 읽을 수 없는 명령 — 바꾼 뒤 메인과 돌고 있는 워커의 L1 쓰기는 그 작업의 합의로 판정된다. 명령: ${B_CMD:0:200}"
