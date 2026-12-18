@@ -225,8 +225,9 @@ BC_LINECONT=$'\\\n'   # 줄 잇기(역슬래시+개행). 패턴을 변수에 담
 #   bash 3.2 에 ${v,,} 가 없고 nocasematch 는 다른 판정까지 바꾸므로 글자 묶음으로 쓴다. 두 꼴은 case 에서 `$BC_NAME_HEAD|$BC_NAME_MID)` 로 함께 쓴다.
 BC_NAME_HEAD='[sS][eE][tT]-[sS][tT]*'
 BC_NAME_MID='*[![:alpha:]][sS][eE][tT]-[sS][tT]*'
-BC_RECWORD='(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|mode[[:space:]]+(auto|lazy))'   # 기록 하위 명령 — 이름과 같은 줄 어디든
-BC_VERBMETA='set-state\.sh[[:space:]]+[^[:space:];|&]*[][$`{}*?]'
+BC_RECWORD='(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|mode([[:space:]].*)?[[:space:]](auto|lazy)([^[:alnum:]_-]|$))'   # 기록 하위 명령 — 이름과 같은 줄 어디든(mode 와 값 사이에 2>&1 등이 끼어도)
+# VERBMETA: 이름 낱말(BC_NAME_* 와 같은 뜻 — 대소문자 무시, 앞 글자가 영문자가 아닌 set-st) 바로 뒤 첫 인자 낱말에 메타가 있으면. 이름 낱말 자체의 글롭은 보지 않는다.
+BC_VERBMETA='(^|[^[:alpha:]])[sS][eE][tT]-[sS][tT][^[:space:];|&]*[[:space:]]+[^[:space:];|&]*[][$`{}*?]'
 BC_METAWORD='(^|[^[:alnum:]_])(xargs|eval)([^[:alnum:]_]|$)'
 BC_LAZYDIR='\.[cC][lL][aA][uU][dD][eE]/[lL][aA][zZ][yY][mM][oO][dD][eE]'   # 상태 디렉토리 — 대소문자 무시 파일시스템의 .CLAUDE/LAZYMODE 도 같은 곳
 BC_STATEWRITE="(sed([[:space:]]+-[a-zA-Z]+)*[[:space:]]+-i[^|;&]*$BC_LAZYDIR|(^|[|;&[:space:]])(tee|mv|cp|rm|truncate)[[:space:]][^|;&]*$BC_LAZYDIR|>[[:space:]]*[^|;&[:space:]]*$BC_LAZYDIR)"

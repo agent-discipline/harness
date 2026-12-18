@@ -1249,3 +1249,34 @@ test_gt_115() { # [RK-FIX1 · 상태 파일 Bash 쓰기] >| · 경로 안 빈 �
     if printf '%s' "$HOOK_STDERR" | grep -q '훅 소유'; then _gt_bdbg "$c"; fail "rk-sw-ctl-no-msg-$i"; fi
   done
 }
+
+test_gt_117() { # [RK-FIX1 · R11] 메인: 이름이 대문자·글롭 꼴이고 하위 명령 자리에 메타($ · 명령 치환 · 중괄호)가 있으면 승인 창 — 소문자 set-state.sh $V 와 같다
+  _gt_bbase
+  _gt_main_ask_all rk-main-name-meta-ask \
+    'V=task-switch; bash ~/.claude/hooks/Set-State.sh $V /x' \
+    'bash ~/.claude/hooks/set-st*.sh $(echo task-switch) /x' \
+    'bash ~/.claude/hooks/SET-STATE.sh {task-switch,} /x'
+  # 하위 명령 글자가 명령에 없는 꼴 — 소문자 이름의 같은 꼴(지금도 ask)을 짝으로 먼저 본다
+  _gt_main_ask_all rk-main-name-meta-lower-ask \
+    'bash ~/.claude/hooks/set-state.sh task-sw$X /x'
+  _gt_main_ask_all rk-main-name-meta-hidden-ask \
+    'X=itch; bash ~/.claude/hooks/Set-State.sh task-sw$X /x' \
+    "bash ~/.claude/hooks/set-st*.sh \$(printf 'task-%s' switch) /x" \
+    'bash ~/.claude/hooks/SET-STATE.sh task-{sw,}itch /x'
+  # 대조군: 하위 명령이 글자 그대로면 경로·뒤 인자의 $ 로는 묻지 않는다(test_gt_83 과 같은 뜻)
+  _gt_main_no_ask_all rk-main-name-meta-ctl \
+    'bash "$HOME/.claude/hooks/Set-State.sh" tasks' \
+    'PATH="$HOME/x:$PATH" bash "$HOME/.claude/hooks/Set-State.sh" spec-approved "$S"'
+}
+
+test_gt_118() { # [RK-FIX1 · R11] 워커: mode 와 값(auto|lazy) 사이에 리디렉션 낱말이 끼어도 막힌다(exit 2)
+  _gt_bbase
+  _gt_worker_block_all rk-wk-mode-gap \
+    'bash ~/.claude/hooks/set-state.sh mode 2>&1 auto' \
+    'bash ~/.claude/hooks/set-state.sh mode </dev/null lazy' \
+    'bash ~/.claude/hooks/set-state.sh mode >/tmp/o auto'
+  # 대조군: 값 없는 mode, 이름 없는 mode 검색은 통과
+  _gt_worker_pass_all rk-wk-mode-gap-ctl \
+    'bash ~/.claude/hooks/set-state.sh mode' \
+    'grep -n mode docs/x.md'
+}
