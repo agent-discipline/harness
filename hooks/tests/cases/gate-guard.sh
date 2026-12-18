@@ -859,12 +859,11 @@ test_gt_81() { # [U8 · 7.5 지적 8] 메인의 task-switch 에 2>&1 · 상태 �
     "bash ~/.claude/hooks/set-state.sh task-switch /x .claude/lazymode/$SID 2>&1"
 }
 
-test_gt_82() { # [U8 · 7.5 지적 1] 메인이 set-state 하위 명령을 글자 그대로 읽을 수 없게 쓰면(ANSI-C·명령 치환·매개변수 확장·백틱·중괄호·쪼갠 이름·xargs·eval) 승인 창이다
+test_gt_82() { # [U8 · 7.5 지적 1] 메인이 set-state 하위 명령을 글자 그대로 읽을 수 없게 쓰면(ANSI-C·명령 치환·매개변수 확장·백틱·중괄호·xargs·eval) 승인 창이다
   _gt_bbase
   _gt_main_ask_all meta-ask \
     "bash hooks/set-state.sh \$'\\x74ask-switch' /p" \
     "bash hooks/set-state.sh \$'\\x67ate-pass'" \
-    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
     'echo gate-pass | xargs bash hooks/set-state.sh' \
     'bash hooks/set-state.sh $(echo gate-pass)' \
     'bash hooks/set-state.sh `echo spec-approved`' \
@@ -874,6 +873,7 @@ test_gt_82() { # [U8 · 7.5 지적 1] 메인이 set-state 하위 명령을 글�
     'c=gate-pass; bash hooks/set-state.sh $c' \
     "printf '%s\\n' hooks/set-state.sh | xargs -I{} bash {} gate-pass" \
     "eval 'bash hooks/set-state.sh gate'-pass"
+  # RK-FIX2: 쪼갠 이름 꼴(set-stat$'\x65'.sh)은 이름이 아니다(받아들인 한계) — 그 줄을 뺐다.
   # 마지막 eval 꼴은 설계 4.4 메인 모의 목록에는 없고 조건식 "(HAS 그리고 낱말 xargs·eval)"에서 나온 기대다.
 }
 
@@ -957,13 +957,13 @@ test_gt_90() { # [U9 · 4.4 막는 예 13건] 워커는 실행 꼴(/bin/bash·en
     $'bash hooks/set-state.sh mode\tauto'
 }
 
-test_gt_91() { # [U9 · 지적 1의 9건] 워커가 ANSI-C·쪼갠 이름·xargs·명령 치환·백틱·매개변수 확장으로 하위 명령을 숨겨도 막힌다(exit 2)
-  # 고장 내기 대상: "HAS 그리고 META"를 빼면 $(echo gate-pass) 꼴이, SPLIT 을 빼면 set-stat$'\x65' 꼴이 통과해 실패한다.
+test_gt_91() { # [U9 · 지적 1] 워커가 ANSI-C·xargs·명령 치환·백틱·매개변수 확장으로 하위 명령을 숨겨도 막힌다(exit 2)
+  # 고장 내기 대상: "HAS 그리고 META"를 빼면 $(echo gate-pass) 꼴이 통과해 실패한다.
+  # RK-FIX2: 쪼갠 이름 꼴(set-stat$'\x65'.sh)은 이름이 아니다(받아들인 한계) — 그 줄을 뺐다.
   _gt_bbase
   _gt_worker_block_all wk-block9 \
     "bash hooks/set-state.sh \$'\\x74ask-switch' /p" \
     "bash hooks/set-state.sh \$'\\x67ate-pass'" \
-    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
     'echo gate-pass | xargs bash hooks/set-state.sh' \
     'bash hooks/set-state.sh $(echo gate-pass)' \
     'bash hooks/set-state.sh `echo spec-approved`' \
@@ -983,16 +983,18 @@ test_gt_92() { # [U9 · 4.4 더 본 꼴 5건] 워커가 이름·하위 명령을
 }
 
 test_gt_93() { # [U9 · 4.4 "넘치게 막는 것"] set-state 글자와 변수가 한 명령에 있거나 기록 하위 명령 글자를 그대로 검색하는 워커 명령은 막힌다(받아들인 동작으로 고정)
-  # 설계 4.4·7.5: 변수 꼴 넷은 조각 단위로 바꾸면 그중 둘(f=…; cat $f · … | grep -E 'set-state|FAIL')이 통과해 이 시험이 실패한다(명령 전체 판정 고정).
+  # 설계 4.4·7.5: 변수 꼴은 조각 단위로 바꾸면 f=…; cat $f 가 통과해 이 시험이 실패한다(명령 전체 판정 고정).
   #   검색 글자 그대로(`grep "set-state.sh gate-pass"`)와 샌드박스 상태 파일 인자 꼴(`mode auto /tmp/x/state`)도 넘치게 막는 쪽이다.
   _gt_bbase
   _gt_worker_block_all wk-overblock \
     'f=hooks/set-state.sh; cat $f' \
     'grep -n "\$STATE" hooks/set-state.sh' \
     'git diff $BASE -- hooks/set-state.sh' \
-    "TMPDIR=\$(pwd -P) PATH=\$HOME/.claude/harness-compat/bin:\$PATH bash hooks/tests/run.sh 2>&1 | grep -E 'set-state|FAIL'" \
     'grep "set-state.sh gate-pass" docs/x.md' \
     'bash hooks/set-state.sh mode auto /tmp/x/state'
+  # RK-FIX2: 이름 = set-state.sh 글자 그대로 — .sh 없는 'set-state|FAIL' 검색은 이름이 아니므로 막는 목록에서 통과 쪽으로 옮겼다.
+  _gt_worker_pass_all wk-overblock-moved \
+    "TMPDIR=\$(pwd -P) PATH=\$HOME/.claude/harness-compat/bin:\$PATH bash hooks/tests/run.sh 2>&1 | grep -E 'set-state|FAIL'"
 }
 
 test_gt_94() { # [U9 · 4.4 막지 않는 반대 사례 · 대조군] 워커가 set-state 를 읽기·검색·문법 검사·조회(tasks)·값 없는 mode 로 쓰거나 테스트를 돌리면 막히지 않는다
@@ -1147,9 +1149,11 @@ test_gt_103() { # [U5 · 7.4 · 6 (c)] 1단계 워커 판정 = 메인의 지금 
 }
 
 # ═══ RK-FIX1 · Bash 분기 리뷰 재현 고치기 (R11 워커 차단·메인 승인 창의 이름 판정 · 잘못 막지 않기 · 상태 파일 Bash 쓰기 · 문구) ═══
-#   이름 판정 = 정규화한 명령에서 대소문자 무시로 `set-st` 조각(앞 글자 조건은 아래). 워커 차단 = 이름 + 기록 하위 명령 낱말이 명령 어디든.
-#   이름 = 바로 앞 글자가 영문자가 아닌 `set-st`(reset-stats · reset-state 안의 set-st 는 이름이 아니다).
-#   이름 쪼개기(SPLIT) = $·백틱이 든 낱말이 그 이름 조각을 담고 `set-state` 전체는 담지 않을 때만.
+#   RK-FIX2 계약: 이 분기는 글자 그대로 부르는 것과 값싼 변형만 잡는다. 이름 = 대소문자 무시 `set-state.sh` 글자 그대로.
+#   워커 차단 = 이름 + (같은 줄의 기록 낱말 또는 명령 어디든 메타 $ ` { } * ? [ ] · xargs · eval). 메인 ask = 이름 + (task-switch 글자
+#   또는 이름 바로 뒤 첫 인자의 메타 또는 이름 뒤 낱말의 { } * ? [ ] 또는 xargs · eval). 뒤 인자의 $ 만으로는 묻지 않는다.
+#   받아들인 한계(assert 하지 않음): 이름을 꾸며 쓴 꼴 — set-stat[e].sh · set-st*.sh · set-state.s? · [s]et-state.sh ·
+#   set-stat$'\x65'.sh · se${x}t-state.sh 처럼 변수·글롭·중괄호·ANSI-C 따옴표로 이름을 쪼갠 꼴은 이름으로 보지 않는다.
 test_gt_110() { # [RK-FIX1 · R11] 워커: 하위 명령이 리디렉션 뒤·find -exec·git alias 안에 있어도 이름 + 기록 낱말이 명령 어디든 있으면 막힌다(exit 2)
   _gt_bbase
   _gt_worker_block_all rk-wk-anywhere \
@@ -1161,36 +1165,33 @@ test_gt_110() { # [RK-FIX1 · R11] 워커: 하위 명령이 리디렉션 뒤·fi
   # 대조군: 기록 낱말 없이 이름만(조회·읽기), 기록 낱말만 있고 이름이 없는 검색은 통과
   _gt_worker_pass_all rk-wk-anywhere-ctl \
     'bash ~/.claude/hooks/set-state.sh tasks 2>&1' \
-    'find ~/.claude/hooks -name set-state.sh -exec cat {} \;' \
     'grep -n spec-approved docs/x.md'
+  # RK-FIX2: `find … -name set-state.sh -exec cat {} \;` 대조군은 뺐다 — 이름 + { } 메타라 새 계약에서 워커 차단 쪽이다.
 }
 
-test_gt_111() { # [RK-FIX1 · R11] 워커: 이름을 대문자·글롭([e]·*·?)으로 써도 막힌다(exit 2)
+test_gt_111() { # [RK-FIX2 · N1] 워커: 이름을 대문자로 써도 막힌다(exit 2) — 글롭 이름은 받아들인 한계(assert 하지 않음)
   _gt_bbase
   _gt_worker_block_all rk-wk-name \
     'bash ~/.claude/hooks/SET-STATE.sh spec-approved' \
-    'bash ~/.claude/hooks/set-stat[e].sh spec-approved' \
-    'bash ~/.claude/hooks/set-st*.sh mode auto' \
-    'bash ~/.claude/hooks/set-state.s? gate-pass'
-  # 대조군: 같은 이름 꼴이라도 기록 낱말이 없으면(조회·값 없는 mode) 통과
+    'bash ~/.claude/hooks/Set-State.sh mode auto'
+  # 대조군: 같은 대문자 이름이라도 기록 낱말·메타가 없으면(조회·값 없는 mode) 통과
   _gt_worker_pass_all rk-wk-name-ctl \
     'bash ~/.claude/hooks/SET-STATE.sh tasks' \
-    'cat ~/.claude/hooks/set-st*.sh' \
-    'bash ~/.claude/hooks/set-stat[e].sh mode'
+    'bash ~/.claude/hooks/Set-State.sh mode'
 }
 
-test_gt_112() { # [RK-FIX1 · R11] 메인: 이름을 대소문자 섞어·글롭으로 쓴 task-switch 도 승인 창(ask · exit 0)
+test_gt_112() { # [RK-FIX2 · N1·N3] 메인: 이름을 대소문자 섞어 쓴 task-switch 도 승인 창(ask · exit 0) — 글롭 이름은 한계
   _gt_bbase
   _gt_main_ask_all rk-main-name-ask \
     'bash ~/.claude/hooks/Set-State.sh task-switch /x' \
-    'bash ~/.claude/hooks/set-st*.sh task-switch /x'
+    'bash ~/.claude/hooks/SET-STATE.sh task-switch /x'
   # 대조군: 같은 이름 꼴의 task-close · tasks 는 묻지 않는다(10.1절 11)
   _gt_main_no_ask_all rk-main-name-ctl \
     'bash ~/.claude/hooks/Set-State.sh task-close /x' \
     'bash ~/.claude/hooks/Set-State.sh tasks'
 }
 
-test_gt_113() { # [RK-FIX1 · 잘못 막지 않기] $변수 낱말에 -status·reset-·asset- 가 있어도 워커는 통과, 메인은 묻지 않는다
+test_gt_113() { # [RK-FIX2 · 잘못 막지 않기] $변수 낱말에 -status·reset-·asset-·get-state 가 있어도(이름 set-state.sh 없음) 워커는 통과, 메인은 묻지 않는다
   _gt_bbase
   local cmds=(
     'cat "$OUT/job-status.json"'
@@ -1206,14 +1207,7 @@ test_gt_113() { # [RK-FIX1 · 잘못 막지 않기] $변수 낱말에 -status·r
   )
   _gt_worker_pass_all rk-fp-worker "${cmds[@]}"
   _gt_main_no_ask_all rk-fp-main "${cmds[@]}"
-  # 짝(좁힌 SPLIT 이 계속 서는 꼴): 앞 글자가 영문자가 아닌 set-st 조각을 $ 낱말로 쪼갠 이름은 워커 차단 · 메인 승인 창
-  #   남는 한계(assert 하지 않음): set-st 조각 앞을 변수로 만드는 꼴(`se${x}t-state.sh`)은 이름 조각이 없어 서지 않는다.
-  _gt_worker_block_all rk-fp-split-worker \
-    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
-    'bash hooks/set-st${x}ate.sh gate-pass'
-  _gt_main_ask_all rk-fp-split-main \
-    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
-    'bash hooks/set-st${x}ate.sh gate-pass'
+  # RK-FIX2: 이름 쪼개기 짝(set-stat$'\x65'.sh · set-st${x}ate.sh 막힘)은 뺐다 — 쪼갠 이름은 받아들인 한계.
 }
 
 test_gt_114() { # [RK-FIX1 · 문구] 워커 차단 문구는 set-stat[e] 를 권하지 않고 set.state 꼴을 권한다 — 그 권고 꼴은 워커에게 실제로 통과한다
@@ -1250,19 +1244,18 @@ test_gt_115() { # [RK-FIX1 · 상태 파일 Bash 쓰기] >| · 경로 안 빈 �
   done
 }
 
-test_gt_117() { # [RK-FIX1 · R11] 메인: 이름이 대문자·글롭 꼴이고 하위 명령 자리에 메타($ · 명령 치환 · 중괄호)가 있으면 승인 창 — 소문자 set-state.sh $V 와 같다
+test_gt_117() { # [RK-FIX2 · N3] 메인: 이름이 대문자 꼴이고 하위 명령 자리에 메타($ · 중괄호)가 있으면 승인 창 — 소문자 set-state.sh $V 와 같다
   _gt_bbase
   _gt_main_ask_all rk-main-name-meta-ask \
     'V=task-switch; bash ~/.claude/hooks/Set-State.sh $V /x' \
-    'bash ~/.claude/hooks/set-st*.sh $(echo task-switch) /x' \
     'bash ~/.claude/hooks/SET-STATE.sh {task-switch,} /x'
   # 하위 명령 글자가 명령에 없는 꼴 — 소문자 이름의 같은 꼴(지금도 ask)을 짝으로 먼저 본다
   _gt_main_ask_all rk-main-name-meta-lower-ask \
     'bash ~/.claude/hooks/set-state.sh task-sw$X /x'
   _gt_main_ask_all rk-main-name-meta-hidden-ask \
     'X=itch; bash ~/.claude/hooks/Set-State.sh task-sw$X /x' \
-    "bash ~/.claude/hooks/set-st*.sh \$(printf 'task-%s' switch) /x" \
     'bash ~/.claude/hooks/SET-STATE.sh task-{sw,}itch /x'
+  # RK-FIX2: 글롭 이름(set-st*.sh) 꼴 두 줄을 뺐다 — 이름이 아니다(받아들인 한계).
   # 대조군: 하위 명령이 글자 그대로면 경로·뒤 인자의 $ 로는 묻지 않는다(test_gt_83 과 같은 뜻)
   _gt_main_no_ask_all rk-main-name-meta-ctl \
     'bash "$HOME/.claude/hooks/Set-State.sh" tasks' \
@@ -1279,4 +1272,80 @@ test_gt_118() { # [RK-FIX1 · R11] 워커: mode 와 값(auto|lazy) 사이에 리
   _gt_worker_pass_all rk-wk-mode-gap-ctl \
     'bash ~/.claude/hooks/set-state.sh mode' \
     'grep -n mode docs/x.md'
+}
+
+test_gt_119() { # [RK-FIX2 · N2] 워커: 이름이 있으면 기록 낱말을 중괄호·글롭으로 꾸미거나 리디렉션 뒤에 둬도 막힌다(exit 2)
+  _gt_bbase
+  _gt_worker_block_all rk2-wk-meta \
+    'bash ~/.claude/hooks/set-state.sh mode {lazy,}' \
+    'bash ~/.claude/hooks/set-state.sh 2>&1 spec-approve{d..d}' \
+    'bash ~/.claude/hooks/set-state.sh </dev/null emergenc{y..y}' \
+    'bash ~/.claude/hooks/set-state.sh 2>&1 debt-clea{r..r}' \
+    'bash ~/.claude/hooks/set-state.sh >/dev/null emer*' \
+    'bash ~/.claude/hooks/SET-STATE.sh 2>&1 gate-pas?'
+  # 대조군: 조회 · 읽기 · 이력 · set.state 검색은 통과
+  _gt_worker_pass_all rk2-wk-meta-ctl \
+    'bash ~/.claude/hooks/set-state.sh tasks' \
+    'bash ~/.claude/hooks/set-state.sh tasks 2>&1' \
+    'cat hooks/set-state.sh' \
+    'git log --oneline -- hooks/set-state.sh' \
+    "grep -rn 'set.state' hooks/"
+}
+
+test_gt_120() { # [RK-FIX2 · N3] 메인: 이름 뒤 낱말의 중괄호, 첫 인자의 $, 중괄호로 숨긴 task-switch 는 승인 창 / 하위 명령이 글자 그대로인 실제 기록 꼴은 묻지 않는다
+  _gt_bbase
+  _gt_main_ask_all rk2-main-ask \
+    'bash ~/.claude/hooks/set-state.sh 2>&1 task-switc{h..h} /x' \
+    'bash ~/.claude/hooks/Set-State.sh task-sw$X /x' \
+    'bash ~/.claude/hooks/SET-STATE.sh task-{sw,}itch /x'
+  # 대조군: 뒤 인자의 $ 만으로는 묻지 않는다(test_gt_83 과 같은 뜻)
+  _gt_main_no_ask_all rk2-main-ctl \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash "$HOME/.claude/hooks/set-state.sh" spec-approved "$S"' \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash "$HOME/.claude/hooks/set-state.sh" mode auto "$S"' \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash "$HOME/.claude/hooks/set-state.sh" gate-pass "$S" 2>&1 | tail -3' \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash "$HOME/.claude/hooks/set-state.sh" task-close "$T" "$S"' \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash "$HOME/.claude/hooks/set-state.sh" debt-clear "$S"' \
+    'bash ~/.claude/hooks/set-state.sh tasks .claude/lazymode/abc > /tmp/out.txt' \
+    'git diff HEAD -- hooks/set-state.sh'
+}
+
+test_gt_121() { # [RK-FIX2 · N4 — 이번 수정의 핵심 대조군] 다른 프로젝트의 일상 명령(set-st… · get-state · .sh 없는 set-state)은 워커 통과 · 메인 묻지 않음
+  _gt_bbase
+  local cmds=(
+    'helm upgrade app ./chart --set-string image.tag=$TAG'
+    './scripts/set-stage.sh $ENV'
+    'aws cloudformation set-stack-policy --stack-name "$STACK"'
+    "pwsh -Command 'Set-StrictMode -Version Latest; \$x = 1'"
+    'npm run set-status -- --mode auto'
+    'helm install app ./chart --set-string alert.level=emergency'
+    'make set-stable V=$V'
+    'kubectl annotate pod $POD set-strategy=rolling'
+    './tool --set-status done --id $ID'
+    'argocd app set $APP --helm-set-string image.tag=$TAG'
+    'bash "$ROOT/scripts/reset-state.sh"'
+    'bash $DIR/get-state.sh'
+    'cat "$OUT/job-status.json"'
+    'cat reset-stats.txt; echo $HOME'
+    'npm run set-state -- --env $ENV'
+    'redis-cli SET state:$ID active'
+  )
+  _gt_worker_pass_all rk2-daily-worker "${cmds[@]}"
+  _gt_main_no_ask_all rk2-daily-main "${cmds[@]}"
+}
+
+test_gt_122() { # [RK-FIX2 · N5] 실행 예외를 흉내 낸 상태 파일 쓰기(앞에 X=set-state.sh · set-state 인자 속 명령 치환 · 백틱)는 막힌다(exit 2 · 바이트 그대로)
+  _gt_bbase
+  local c i=0
+  for c in \
+    "X=set-state.sh cp /tmp/f .claude/lazymode/$SID" \
+    "echo SPEC=1 | X=set-state.sh tee -a .claude/lazymode/$SID" \
+    "bash ~/.claude/hooks/set-state.sh tasks \$(cp /tmp/f .claude/lazymode/$SID)" \
+    "bash ~/.claude/hooks/set-state.sh tasks \`cp /tmp/f .claude/lazymode/$SID\`"; do
+    i=$((i+1)); _gt_brun "$(_gt_bj "$c")"; _gt_expect_state_write_block "$c" rk2-sw-mimic-$i
+  done
+  # 대조군: 진짜 set-state 실행은 통과
+  c="bash ~/.claude/hooks/set-state.sh gate-pass .claude/lazymode/$SID 2>&1"
+  _gt_brun "$(_gt_bj "$c")"
+  [ "$HOOK_EXIT" = "0" ] || { _gt_bdbg "$c"; fail rk2-sw-mimic-ctl-pass; }
+  if printf '%s' "$HOOK_STDERR" | grep -q '훅 소유'; then _gt_bdbg "$c"; fail rk2-sw-mimic-ctl-no-msg; fi
 }
