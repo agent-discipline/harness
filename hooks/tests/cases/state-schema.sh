@@ -450,6 +450,73 @@ test_ss_73() { # [RK-FIX3 T2] DEBT=1 줄이 둘이거나 DEBT=0 과 섞여도(�
   done
 }
 
+# ── RK-FIX4 G1 · 격리되는 상태 경로가 정규 파일이 아니거나 읽을 수 없을 때의 빚 옮김
+#   타입 이상(디렉토리 · 심링크 · fifo)은 읽지 않는다 → 새 파일 DEBT=0(심링크 대상에 DEBT=1 이 있어도). 읽기 실패한 정규 파일은 DEBT=1.
+_ss_quarantined_debt() { # <want DEBT> <assert-prefix> — 격리 하나 · 새 정규 파일 SCHEMA=5 · UNSET · SPEC=0 · DEBT=<want>
+  [ "$(_ss_corrupt_n)" = "1" ] || fail "$2-one-quarantine"
+  [ -f "$STATE" ] && [ ! -L "$STATE" ] || fail "$2-regular"
+  assert_state SCHEMA 5 "$2-schema"
+  assert_state MODE UNSET "$2-mode"
+  assert_state SPEC 0 "$2-spec"
+  assert_single_line DEBT "$2-debt-single"
+  assert_state DEBT "$1" "$2-debt"
+}
+_ss_gg_pre() { mkdir -p "$REPO/src"; run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"; }
+
+test_ss_74() { # [RK-FIX4 G1] 상태 경로가 디렉토리 → 격리 뒤 DEBT=0 / 심링크(대상에 DEBT=1) → DEBT=0 · 대상은 읽지도 바꾸지도 않는다
+  mkdir -p "$STATE"
+  _ss_gg_pre
+  assert_exit 2 debt-type-dir-block
+  _ss_quarantined_debt 0 debt-type-dir
+  rm -rf "$STATE".corrupt-*
+  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=1\n' > "$SANDBOX/target"; cp "$SANDBOX/target" "$SANDBOX/target.orig"
+  rm -f "$STATE"; ln -s "$SANDBOX/target" "$STATE"
+  _ss_gg_pre
+  assert_exit 2 debt-type-symlink-block
+  _ss_quarantined_debt 0 debt-type-symlink
+  cmp -s "$SANDBOX/target" "$SANDBOX/target.orig" || fail debt-type-symlink-target-untouched
+}
+
+test_ss_75() { # [RK-FIX4 G1] 상태 경로가 fifo → 훅이 멈추지 않고 끝나며(시간 제한 10초) 격리 뒤 DEBT=0
+  command -v timeout >/dev/null 2>&1 || fail debt-type-fifo-no-timeout
+  mkfifo "$STATE" || fail debt-type-fifo-mkfifo
+  mkdir -p "$REPO/src"
+  set +e
+  HOOK_STDERR=$(json_file PreToolUse Write "$REPO/src/a.c" | env HOME="$HOME_DIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    XDG_CONFIG_HOME="$XDG_DIR" timeout 10 bash "$HOOKS_DIR/gate-guard.sh" 2>&1 >/dev/null)
+  HOOK_EXIT=$?
+  set -e
+  [ "$HOOK_EXIT" != "124" ] || fail debt-type-fifo-hang
+  assert_exit 2 debt-type-fifo-block
+  _ss_quarantined_debt 0 debt-type-fifo
+}
+
+test_ss_76() { # [RK-FIX4 G1] 읽기 권한 없는 정규 파일(옛 형식 · DEBT=0 줄만) → 격리 뒤 DEBT=1(읽기 실패는 빚이 있는 것으로)
+  [ "$(id -u)" != "0" ] || skip_test root-ignores-chmod
+  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\n' > "$STATE"
+  chmod 000 "$STATE"
+  if cat "$STATE" >/dev/null 2>&1; then chmod 644 "$STATE"; skip_test chmod-000-still-readable; fi
+  _ss_gg_pre
+  chmod 644 "$STATE".corrupt-* 2>/dev/null || true
+  assert_exit 2 debt-unreadable-block
+  _ss_quarantined_debt 1 debt-unreadable
+}
+
+# ── RK-FIX4 G2 · `DEBT=1` 줄 판정의 경계 — 줄 전체가 정확히 `DEBT=1` 일 때만. 뒤 공백 · 앞 공백 · CR 은 아니다.
+#   바탕은 SCHEMA=5 의 유효한 파일이라 그 DEBT 줄 하나가 손상의 유일한 까닭이다(CR 은 그것만으로 격리 대상). 대조군이 먼저 선다.
+test_ss_77() { # [RK-FIX4 G2] DEBT=1 뒤 공백 · 앞 공백 · CR → 격리 뒤 새 파일 DEBT=0 / 같은 바탕의 바른 DEBT=1 은 격리되지 않는다
+  local v i=0
+  _ss_valid_control $'SCHEMA=5\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=1\n' debt-edge
+  for v in 'DEBT=1 ' ' DEBT=1' $'DEBT=1\r'; do
+    i=$((i+1))
+    rm -f "$STATE".corrupt-*
+    printf 'SCHEMA=5\nMODE=auto\nSPEC=1\nPENDING_GATE=0\n%s\n' "$v" > "$STATE"
+    _ss_gg_pre
+    assert_exit 2 "debt-edge-block-$i"
+    _ss_quarantined_debt 0 "debt-edge-$i"
+  done
+}
+
 test_ss_72() { # [RK-FIX3 T2] 같은 격리 경로의 다른 손상(SCHEMA=5 · DEBT=1 · 보관 줄 MODE 가 enum 밖) → 새 파일 DEBT=1 / 같은 꼴 DEBT=0 이면 DEBT=0
   local want
   _ss_parked_base
