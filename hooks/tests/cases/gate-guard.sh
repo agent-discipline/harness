@@ -774,3 +774,301 @@ test_gt_79() { # [U6 · 3.2] 끝 개행 없는 한 줄 표지(`X`)도 한 줄로
   [ "$(_gt_parked_n)" = "2" ] || fail rp-nonl-parked-count
   [ ! -e "$STATE.reset-pending" ] || fail rp-nonl-marker-cleared
 }
+
+# ═══ U8 · U9 · U10 · 설계 docs/plans/2026-12-18/record-keeping/design.md 4.4 · 7.5 — gate-guard Bash 분기 ══════════════════
+#   이 묶음은 gate-guard 에 넘기는 **Bash 명령 문자열**만 본다(set-state 는 실행되지 않는다) — task-switch·task-close·tasks 가
+#   set-state 에 아직 없어도 선다(설계 11절 "기대는 것").
+#   정규화(`bash_cmd_normalize`)는 설계 4.4절에서 gate-guard.sh(훅 본문) 안에 놓인다 — source 하면 훅이 돈다. 그래서 정규화도
+#   훅을 실제 입력으로 돌려 겉 동작(exit 코드 · stdout JSON · stderr)으로 본다(줄 잇기 꼴은 /bin/bash 로 따로 — test_gt_87).
+#   승인 창 = stdout JSON 의 .hookSpecificOutput.permissionDecision == "ask" 이고 exit 0(글자 포함만 보지 않는다 — jq 로 파싱).
+#   워커 = 입력에 비지 않은 agent_id. 차단 = exit 2 + 문구 + 상태 파일 바이트 무변경.
+_gt_bj() { # <command> [agent_id] — Bash PreToolUse 입력(agent_id 를 주면 워커 꼴)
+  jq -cn --arg cmd "$1" --arg c "$REPO" --arg s "$SID" --arg ag "${2-}" --arg has "${2+1}" \
+    '{hook_event_name:"PreToolUse", tool_name:"Bash", tool_input:{command:$cmd}, cwd:$c, session_id:$s}
+     + (if $has == "1" then {agent_id:$ag, agent_type:"general-purpose"} else {} end)'
+}
+_gt_brun() { # <json> [셸 — 기본 bash] → HOOK_EXIT · HOOK_STDOUT · HOOK_STDERR (stdout 과 stderr 를 따로 잡는다)
+  local sh="${2:-bash}" ef="$SANDBOX/.gt-brun-err"
+  set +e
+  HOOK_STDOUT=$(printf '%s' "$1" | env HOME="$HOME_DIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    XDG_CONFIG_HOME="$XDG_DIR" "$sh" "$HOOKS_DIR/gate-guard.sh" 2>"$ef")
+  HOOK_EXIT=$?
+  set -e
+  HOOK_STDERR=$(cat "$ef" 2>/dev/null || true)
+}
+_gt_bdbg() { # <command>
+  echo "  [dbg] cmd=$(printf '%s' "$1" | tr '\n\t' '~^' | head -c 200) exit=$HOOK_EXIT stdout=$(printf '%s' "$HOOK_STDOUT" | head -c 200) stderr=$(printf '%s' "$HOOK_STDERR" | head -c 200)"
+}
+_gt_decision() { # → stdout JSON 의 permissionDecision(파싱 실패·없음 = 빈 값)
+  printf '%s' "$HOOK_STDOUT" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true
+}
+_gt_expect_ask() { # <command> <assert-id> — exit 0 · permissionDecision ask · hookEventName PreToolUse · 이유 문구 · 상태 바이트 그대로
+  local ev rs
+  [ "$HOOK_EXIT" = "0" ] || { _gt_bdbg "$1"; fail "$2-exit0"; }
+  [ "$(_gt_decision)" = "ask" ] || { _gt_bdbg "$1"; fail "$2-ask"; }
+  ev=$(printf '%s' "$HOOK_STDOUT" | jq -r '.hookSpecificOutput.hookEventName // empty' 2>/dev/null || true)
+  [ "$ev" = "PreToolUse" ] || { _gt_bdbg "$1"; fail "$2-event"; }
+  rs=$(printf '%s' "$HOOK_STDOUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)
+  case "$rs" in "[gate-guard]"*) ;; *) _gt_bdbg "$1"; fail "$2-reason" ;; esac
+  cmp -s "$SANDBOX/gt-before" "$STATE" || { _gt_bdbg "$1"; fail "$2-state-bytes"; }
+}
+_gt_expect_no_ask() { # <command> <assert-id> — exit 0 · stdout 에 permissionDecision 없음 · 워커 차단 문구 없음
+  [ "$HOOK_EXIT" = "0" ] || { _gt_bdbg "$1"; fail "$2-exit0"; }
+  if printf '%s' "$HOOK_STDOUT" | grep -q 'permissionDecision'; then _gt_bdbg "$1"; fail "$2-no-ask"; fi
+  if printf '%s' "$HOOK_STDERR" | grep -q '상태 기록은 메인만'; then _gt_bdbg "$1"; fail "$2-no-block-msg"; fi
+}
+_gt_expect_worker_block() { # <command> <assert-id> — exit 2 · 차단 문구 · ask 아님 · 상태 바이트 그대로
+  [ "$HOOK_EXIT" = "2" ] || { _gt_bdbg "$1"; fail "$2-exit2"; }
+  printf '%s' "$HOOK_STDERR" | grep -q '상태 기록은 메인만' || { _gt_bdbg "$1"; fail "$2-msg"; }
+  if printf '%s' "$HOOK_STDOUT" | grep -q 'permissionDecision'; then _gt_bdbg "$1"; fail "$2-not-ask"; fi
+  cmp -s "$SANDBOX/gt-before" "$STATE" || { _gt_bdbg "$1"; fail "$2-state-bytes"; }
+}
+_gt_bbase() { write_state auto; cp "$STATE" "$SANDBOX/gt-before"; }   # 합의된 auto — 차단·승인 창이 모드 게이트 때문이 아님을 보이려고
+_gt_main_ask_all() { # <assert-prefix> <command>... — 메인(agent_id 없음)으로 하나씩 돌려 모두 ask
+  local p="$1" i=0 c; shift
+  for c in "$@"; do i=$((i+1)); _gt_brun "$(_gt_bj "$c")"; _gt_expect_ask "$c" "$p-$i"; done
+}
+_gt_main_no_ask_all() { # <assert-prefix> <command>...
+  local p="$1" i=0 c; shift
+  for c in "$@"; do i=$((i+1)); _gt_brun "$(_gt_bj "$c")"; _gt_expect_no_ask "$c" "$p-$i"; done
+}
+_gt_worker_block_all() { # <assert-prefix> <command>... — 워커(agent_id w1)로 하나씩 돌려 모두 exit 2
+  local p="$1" i=0 c; shift
+  for c in "$@"; do i=$((i+1)); _gt_brun "$(_gt_bj "$c" w1)"; _gt_expect_worker_block "$c" "$p-$i"; done
+}
+_gt_worker_pass_all() { # <assert-prefix> <command>...
+  local p="$1" i=0 c; shift
+  for c in "$@"; do i=$((i+1)); _gt_brun "$(_gt_bj "$c" w1)"; _gt_expect_no_ask "$c" "$p-$i"; done
+}
+
+# ── U8 · 메인의 전환 승인 창 (설계 4.4 "전환 승인 창" · 7.5 승인 창·2>&1·메인 메타 꼴) ──────────────────────────────────
+test_gt_80() { # [U8 · 7.5] 메인의 task-switch 는 따옴표·역슬래시·줄 잇기로 감싸도 승인 창(ask · exit 0)이다
+  _gt_bbase
+  _gt_main_ask_all ts-ask \
+    'bash ~/.claude/hooks/set-state.sh task-switch /x' \
+    'bash ~/.claude/hooks/set-state.sh "task-switch" /x' \
+    'bash ~/.claude/hooks/set-state.sh task\-switch /x' \
+    $'bash ~/.claude/hooks/set-state.sh \\\ntask-switch /x' \
+    "bash ~/.claude/hooks/set-state.sh 'task'-switch /x"
+}
+
+test_gt_81() { # [U8 · 7.5 지적 8] 메인의 task-switch 에 2>&1 · 상태 파일 인자가 붙어도 차단(exit 2)이 아니라 승인 창(ask · exit 0)이다
+  _gt_bbase
+  _gt_main_ask_all ts-redir-ask \
+    'bash ~/.claude/hooks/set-state.sh task-switch /x 2>&1' \
+    "bash ~/.claude/hooks/set-state.sh task-switch /x .claude/lazymode/$SID 2>&1"
+}
+
+test_gt_82() { # [U8 · 7.5 지적 1] 메인이 set-state 하위 명령을 글자 그대로 읽을 수 없게 쓰면(ANSI-C·명령 치환·매개변수 확장·백틱·중괄호·쪼갠 이름·xargs·eval) 승인 창이다
+  _gt_bbase
+  _gt_main_ask_all meta-ask \
+    "bash hooks/set-state.sh \$'\\x74ask-switch' /p" \
+    "bash hooks/set-state.sh \$'\\x67ate-pass'" \
+    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
+    'echo gate-pass | xargs bash hooks/set-state.sh' \
+    'bash hooks/set-state.sh $(echo gate-pass)' \
+    'bash hooks/set-state.sh `echo spec-approved`' \
+    'bash hooks/set-state.sh spec-approve${x:-d}' \
+    'bash hooks/set-state.sh task-swi$(printf tch) /p' \
+    'bash hooks/set-state.sh task-{switch,x} /x' \
+    'c=gate-pass; bash hooks/set-state.sh $c' \
+    "printf '%s\\n' hooks/set-state.sh | xargs -I{} bash {} gate-pass" \
+    "eval 'bash hooks/set-state.sh gate'-pass"
+  # 마지막 eval 꼴은 설계 4.4 메인 모의 목록에는 없고 조건식 "(HAS 그리고 낱말 xargs·eval)"에서 나온 기대다.
+}
+
+test_gt_83() { # [U8 · 7.5 대조군] 메인의 실제 기록 꼴 다섯($ 포함)과 하위 명령이 글자 그대로인 기록 명령은 묻지 않는다(exit 0 · ask 없음)
+  # 고장 내기 대상: 메인 조건을 "HAS 그리고 META"로 넓히면 앞 다섯이 ask 가 되어 실패한다.
+  _gt_bbase
+  _gt_main_no_ask_all real-no-ask \
+    'bash ~/.claude/hooks/set-state.sh spec-approved .claude/lazymode/abc' \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash "$HOME/.claude/hooks/set-state.sh" gate-pass .claude/lazymode/abc' \
+    'S=.claude/lazymode/abc; bash ~/.claude/hooks/set-state.sh spec-approved $S; echo rc=$?; bash ~/.claude/hooks/set-state.sh mode auto $S; cat $S' \
+    'export PATH="$HOME/.claude/harness-compat/bin:$PATH"; SF=.claude/lazymode/abc; bash ~/.claude/hooks/set-state.sh spec-approved $SF' \
+    'F=.claude/lazymode/abc; bash ~/.claude/hooks/set-state.sh spec-approved $F 2>&1 | tail -1' \
+    "bash hooks/set-state.sh mode \$'\\x61uto'" \
+    'bash ~/.claude/hooks/set-state.sh gate-pass' \
+    'bash ~/.claude/hooks/set-state.sh emergency' \
+    'bash ~/.claude/hooks/set-state.sh debt-clear' \
+    'bash ~/.claude/hooks/set-state.sh mode lazy'
+}
+
+test_gt_84() { # [U8 · 7.5 대조군] 메인의 tasks · task-close(승인 창 없음 — 10.1절 11) · 읽기 꼴은 묻지 않는다
+  _gt_bbase
+  _gt_main_no_ask_all other-no-ask \
+    'bash ~/.claude/hooks/set-state.sh tasks' \
+    'bash ~/.claude/hooks/set-state.sh task-close /x' \
+    'cat hooks/set-state.sh' \
+    'git diff hooks/set-state.sh | head' \
+    'f=hooks/set-state.sh; cat $f' \
+    'grep -n "\$STATE" hooks/set-state.sh'
+}
+
+test_gt_85() { # [U8 · 7.5] 승인 창은 상태 검증보다 앞 — 잠금을 쥔 채여도 메인 task-switch 는 ask · exit 0
+  _gt_bbase
+  exec 8>>"$STATE.lock"; flock -x 8
+  _gt_brun "$(_gt_bj 'bash ~/.claude/hooks/set-state.sh task-switch /x')"
+  flock -u 8 2>/dev/null || true; exec 8>&-
+  _gt_expect_ask 'task-switch under lock' ts-lock-ask
+}
+
+test_gt_86() { # [U8 · 4.4 "넘치게 묻는 쪽"] set-state 와 task-switch 글자가 한 명령에 있으면 읽기·출력이어도 묻는다(받아들인 동작으로 고정)
+  # 설계 4.4: `echo task-switch; cat set-state.sh` · `grep -n task-switch hooks/set-state.sh` 도 묻는다 — 패턴을 task-switc[h] 로 쓰면 비켜 간다.
+  _gt_bbase
+  _gt_main_ask_all over-ask \
+    'echo task-switch; cat set-state.sh' \
+    'grep -n task-switch hooks/set-state.sh'
+  _gt_main_no_ask_all over-ask-dodge 'grep -n task-switc[h] hooks/set-state.sh'
+}
+
+test_gt_87() { # [U8·U9 · 4.4 정규화 ① · 7.5 고장 내기] 줄 잇기(역슬래시+개행) 지우기는 macOS /bin/bash 3.2 에서도 돈다 — 워커의 줄 잇기 꼴이 막힌다
+  # 줄 잇기를 지우지 않으면 정규화 뒤 `set-state.sh` 와 `task-close` 사이에 개행이 남아 OLD(줄마다 grep)가 서지 않는다 →
+  #   이 꼴은 META·VERBMETA·SPLIT 어디에도 걸리지 않아 통과한다. 개정 3의 "${c//$'\\\n'/}" 는 3.2 에서 아무것도 지우지 않았다(설계 4.4).
+  [ -x /bin/bash ] || skip_test no-bin-bash
+  _gt_bbase
+  local c=$'bash hooks/set-state.sh \\\ntask-close /p'
+  _gt_brun "$(_gt_bj "$c" w1)" /bin/bash
+  _gt_expect_worker_block "$c" linecont-binbash-worker
+  c=$'bash hooks/set-state.sh \\\nspec-approved'
+  _gt_brun "$(_gt_bj "$c" w1)" /bin/bash
+  _gt_expect_worker_block "$c" linecont-binbash-worker2
+  # 대조군: 줄 잇기 없이 그냥 두 줄(개행만)이면 set-state 의 첫 인자가 아니다 — 하위 명령이 아닌 다음 명령으로 본다.
+  c=$'bash hooks/set-state.sh tasks\necho spec-approved'
+  _gt_brun "$(_gt_bj "$c" w1)" /bin/bash
+  _gt_expect_no_ask "$c" linecont-binbash-plain-newline
+}
+
+# ── U9 · 워커(agent_id)의 상태 기록 명령 차단 (설계 4.4 "워커 차단" · 7.5 워커 차단) ────────────────────────────────
+test_gt_90() { # [U9 · 4.4 막는 예 13건] 워커는 실행 꼴(/bin/bash·env·{ }·if·nice·!·bash -c·따옴표·역슬래시·줄 잇기·탭)과 무관하게 set-state 기록 명령을 부를 수 없다(exit 2)
+  _gt_bbase
+  _gt_worker_block_all wk-block13 \
+    'bash ~/.claude/hooks/set-state.sh spec-approved' \
+    '/bin/bash ~/.claude/hooks/set-state.sh gate-pass' \
+    'env bash hooks/set-state.sh mode lazy x' \
+    '{ bash hooks/set-state.sh gate-pass; }' \
+    'if true; then bash hooks/set-state.sh gate-pass; fi' \
+    'nice -n 5 bash hooks/set-state.sh debt-clear' \
+    '! bash hooks/set-state.sh emergency' \
+    'bash hooks/set-state.sh "task-switch" /p' \
+    'bash hooks/set-state.sh task\-switch /p' \
+    $'bash hooks/set-state.sh \\\ntask-close /p' \
+    "bash -c 'bash set-state.sh mode auto'" \
+    "bash \$'set-state.sh' gate-pass" \
+    $'bash hooks/set-state.sh mode\tauto'
+}
+
+test_gt_91() { # [U9 · 지적 1의 9건] 워커가 ANSI-C·쪼갠 이름·xargs·명령 치환·백틱·매개변수 확장으로 하위 명령을 숨겨도 막힌다(exit 2)
+  # 고장 내기 대상: "HAS 그리고 META"를 빼면 $(echo gate-pass) 꼴이, SPLIT 을 빼면 set-stat$'\x65' 꼴이 통과해 실패한다.
+  _gt_bbase
+  _gt_worker_block_all wk-block9 \
+    "bash hooks/set-state.sh \$'\\x74ask-switch' /p" \
+    "bash hooks/set-state.sh \$'\\x67ate-pass'" \
+    "bash hooks/set-stat\$'\\x65'.sh task-switch /p" \
+    'echo gate-pass | xargs bash hooks/set-state.sh' \
+    'bash hooks/set-state.sh $(echo gate-pass)' \
+    'bash hooks/set-state.sh `echo spec-approved`' \
+    'bash hooks/set-state.sh spec-approve${x:-d}' \
+    'bash hooks/set-state.sh task-swi$(printf tch) /p' \
+    "bash hooks/set-state.sh mode \$'\\x61uto'"
+}
+
+test_gt_92() { # [U9 · 4.4 더 본 꼴 5건] 워커가 이름·하위 명령을 변수·xargs·중괄호·eval 로 만들어도 막힌다 — HAS·META 는 명령 전체에서 본다(조각 단위 아님)
+  _gt_bbase
+  _gt_worker_block_all wk-block5 \
+    'c=set-state.sh; bash hooks/$c gate-pass' \
+    "printf '%s\\n' hooks/set-state.sh | xargs -I{} bash {} gate-pass" \
+    'bash hooks/set-state.sh gate-{pass,x}' \
+    "eval 'bash hooks/set-state.sh gate'-pass" \
+    'c=gate-pass; bash hooks/set-state.sh $c'
+}
+
+test_gt_93() { # [U9 · 4.4 "넘치게 막는 것"] set-state 글자와 변수가 한 명령에 있거나 기록 하위 명령 글자를 그대로 검색하는 워커 명령은 막힌다(받아들인 동작으로 고정)
+  # 설계 4.4·7.5: 변수 꼴 넷은 조각 단위로 바꾸면 그중 둘(f=…; cat $f · … | grep -E 'set-state|FAIL')이 통과해 이 시험이 실패한다(명령 전체 판정 고정).
+  #   검색 글자 그대로(`grep "set-state.sh gate-pass"`)와 샌드박스 상태 파일 인자 꼴(`mode auto /tmp/x/state`)도 넘치게 막는 쪽이다.
+  _gt_bbase
+  _gt_worker_block_all wk-overblock \
+    'f=hooks/set-state.sh; cat $f' \
+    'grep -n "\$STATE" hooks/set-state.sh' \
+    'git diff $BASE -- hooks/set-state.sh' \
+    "TMPDIR=\$(pwd -P) PATH=\$HOME/.claude/harness-compat/bin:\$PATH bash hooks/tests/run.sh 2>&1 | grep -E 'set-state|FAIL'" \
+    'grep "set-state.sh gate-pass" docs/x.md' \
+    'bash hooks/set-state.sh mode auto /tmp/x/state'
+}
+
+test_gt_94() { # [U9 · 4.4 막지 않는 반대 사례 · 대조군] 워커가 set-state 를 읽기·검색·문법 검사·조회(tasks)·값 없는 mode 로 쓰거나 테스트를 돌리면 막히지 않는다
+  _gt_bbase
+  _gt_worker_pass_all wk-pass \
+    'git diff hooks/set-state.sh' \
+    'git diff hooks/set-state.sh | head' \
+    'cat hooks/set-state.sh' \
+    'grep -n mode hooks/set-state.sh' \
+    'bash -n hooks/set-state.sh' \
+    'sed -n 1,40p hooks/set-state.sh' \
+    'bash hooks/set-state.sh tasks' \
+    'bash hooks/set-state.sh mode' \
+    'bash hooks/tests/run.sh' \
+    'PATH="$HOME/.claude/harness-compat/bin:$PATH" bash hooks/tests/run.sh' \
+    "grep -n 'set-stat[e]' docs/x.md"
+}
+
+test_gt_95() { # [U9 · 7.5] 워커 차단은 상태 검증보다 앞 — 잠금을 쥔 채여도 exit 2(차단 문구)
+  _gt_bbase
+  exec 8>>"$STATE.lock"; flock -x 8
+  _gt_brun "$(_gt_bj 'bash ~/.claude/hooks/set-state.sh spec-approved' w1)"
+  flock -u 8 2>/dev/null || true; exec 8>&-
+  _gt_expect_worker_block 'spec-approved under lock' wk-lock-block
+}
+
+test_gt_96() { # [U9 · 4.4 짝] 같은 기록 명령이 메인(agent_id 없음·빈 값)이면 통과, 워커면 차단 — task-switch 도 워커는 승인 창이 아니라 차단
+  _gt_bbase
+  local c='bash ~/.claude/hooks/set-state.sh spec-approved'
+  _gt_brun "$(_gt_bj "$c")";      _gt_expect_no_ask "$c" pair-main-pass
+  _gt_brun "$(_gt_bj "$c" "")";   _gt_expect_no_ask "$c" pair-empty-agent-pass     # 설계 4.4 "agent_id 가 비지 않았고"
+  _gt_brun "$(_gt_bj "$c" w1)";   _gt_expect_worker_block "$c" pair-worker-block
+  c='bash ~/.claude/hooks/set-state.sh task-switch /x'
+  _gt_brun "$(_gt_bj "$c" w1)";   _gt_expect_worker_block "$c" pair-worker-switch-block
+}
+
+# ── U10 · 상태 파일 Bash 쓰기 차단의 예외를 "set-state.sh 를 실행하는 조각"으로 좁히기 (설계 4.4 A7 · 6 (b) · 7.5 A7) ──────────
+_gt_expect_state_write_block() { # <command> <assert-id> — exit 2 · 문구(훅 소유) · 상태 바이트 그대로
+  [ "$HOOK_EXIT" = "2" ] || { _gt_bdbg "$1"; fail "$2-exit2"; }
+  printf '%s' "$HOOK_STDERR" | grep -q '훅 소유' || { _gt_bdbg "$1"; fail "$2-msg"; }
+  cmp -s "$SANDBOX/gt-before" "$STATE" || { _gt_bdbg "$1"; fail "$2-state-bytes"; }
+}
+test_gt_97() { # [U10 · A7] 명령 끝에 `# set-state.sh` 를 붙인 상태 파일 덧붙이기 위조(보관 줄 꾸미기)는 막힌다(exit 2 · 바이트 그대로)
+  # 고장 내기 대상: 예외를 옛 꼴(명령 어디든 set-state\.sh 글자)로 되돌리면 exit 0 이 되어 실패한다(지금 훅에서도 실패해야 한다).
+  _gt_bbase
+  local c i=0
+  for c in \
+    "echo 'PARKED=1 auto 0 /x' >> .claude/lazymode/$SID # set-state.sh" \
+    "printf 'PARKED=1 auto 0 /x\\n' >> .claude/lazymode/$SID # set-state.sh"; do
+    i=$((i+1)); _gt_brun "$(_gt_bj "$c")"; _gt_expect_state_write_block "$c" a7-comment-forge-$i
+  done
+}
+
+test_gt_98() { # [U10 · A7] set-state 글자가 다른 조각·다른 인자에만 있는 쓰기(tee 인자 · set-state 뒤 리디렉션 · 앞 조각의 진짜 호출)는 막힌다
+  _gt_bbase
+  local c i=0
+  for c in \
+    "tee -a .claude/lazymode/$SID set-state.sh mode auto" \
+    "bash set-state.sh mode auto .claude/lazymode/$SID > .claude/lazymode/$SID" \
+    "bash ~/.claude/hooks/set-state.sh gate-pass .claude/lazymode/$SID; echo 'PARKED=1 auto 0 /x' >> .claude/lazymode/$SID" \
+    "sed -i s/a/b/ .claude/lazymode/$SID"; do
+    i=$((i+1)); _gt_brun "$(_gt_bj "$c")"; _gt_expect_state_write_block "$c" a7-other-frag-$i
+  done
+}
+
+test_gt_99() { # [U10 · A7 대조군] 진짜 set-state 실행(상태 파일 인자·2>&1 포함)과 상태 파일 읽기는 계속 통과한다(exit 0)
+  _gt_bbase
+  local c i=0
+  for c in \
+    "bash ~/.claude/hooks/set-state.sh gate-pass .claude/lazymode/$SID" \
+    "bash ~/.claude/hooks/set-state.sh spec-approved .claude/lazymode/$SID 2>&1" \
+    "/bin/bash ~/.claude/hooks/set-state.sh mode auto .claude/lazymode/$SID" \
+    "grep MODE .claude/lazymode/$SID 2>/dev/null" \
+    "rm -f /tmp/x; grep MODE .claude/lazymode/$SID"; do
+    i=$((i+1)); _gt_brun "$(_gt_bj "$c")"
+    [ "$HOOK_EXIT" = "0" ] || { _gt_bdbg "$c"; fail "a7-legit-pass-$i"; }
+    if printf '%s' "$HOOK_STDERR" | grep -q '훅 소유'; then _gt_bdbg "$c"; fail "a7-legit-no-msg-$i"; fi
+  done
+}

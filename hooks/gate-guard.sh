@@ -27,6 +27,9 @@
 #   - 상태파일(.claude/lazymode/*) Edit/Write/MultiEdit → classify 이전에 **하드 거부(exit 2, MODE 무관)**:
 #       상태는 훅(state-lib)이 flock 원자쓰기로 소유 — Claude가 SPEC/MODE/DEBT 를 직접 써서 게이트를
 #       우회하는 것을 차단. Bash 경로는 훅 bash 쓰기와 구분 불가라 소프트 리마인더만(§0.6 FP).
+#   - Bash(상태 검증보다 앞 — 명령 글자만 본다): 상태파일 쓰기 꼴 조각은 set-state 실행 조각이 아니면 차단(exit 2) ·
+#     워커(agent_id 비지 않음)의 set-state 기록 명령 차단(exit 2) · 메인의 task-switch·글자로 읽을 수 없는 set-state
+#     하위 명령은 승인 창(permissionDecision ask, exit 0).
 #
 # 종료 코드: 0 통과 / 2 차단(PreToolUse)
 
@@ -207,24 +210,97 @@ classify_l0l1() { # <canonical file> → rc 0(L0) / 1(L1)
   return 1
 }
 
-# ── Bash 경로: file_path가 없어 산출물 분류가 안 맞는다 — lazy 소프트 리마인더만 (하드 차단 없음, §0.6) ──
-# (Bash 하드 차단은 안 한다: 테스트 실행·정당한 셸 사용의 FP가 큼. 프로토콜+reinject로 보강.)
+# ── Bash 경로: file_path가 없어 산출물 분류가 안 맞는다 — L1 게이트는 걸지 않는다(lazy 소프트 리마인더만, §0.6) ──
+# (테스트 실행·정당한 셸 사용의 FP가 커서 L1 판정으로 막지 않는다. 막는 것은 상태 파일 쓰기와 워커의 상태 기록 명령뿐이다.)
+# Bash 분기 차례(설계 4.4): 명령 읽기 → ② 상태파일 Bash 쓰기 차단 → ③ 워커 상태 기록 차단 → ④ 메인 전환 승인 창 →
+#   ⑤ 상태 검증 → ⑥ lazy 리마인더. ②~④ 는 상태 검증보다 앞이다 — 잠금 실패가 세 검사를 비켜 가지 못하게.
+# 판정 도우미는 bash 매개변수 확장과 [[ =~ ]] 만 쓴다 — 모든 Bash 호출마다 돌므로 외부 명령·$(…) 서브셸을 더하지 않는다.
+BC_NL=$'\n'
+BC_LINECONT=$'\\\n'   # 줄 잇기(역슬래시+개행). 패턴을 변수에 담는다 — "${c//$'\\\n'/}" 는 /bin/bash 3.2 에서 아무것도 지우지 않는다.
+# 판정 조각(설계 4.4 표). OLD·VERBMETA 는 줄마다(bc_line_match), META 낱말·HAS 는 명령 전체에서 본다.
+BC_OLD='set-state\.sh[[:space:]]+(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|mode[[:space:]]+(auto|lazy))'
+BC_VERBMETA='set-state\.sh[[:space:]]+[^[:space:];|&]*[][$`{}*?]'
+BC_METAWORD='(^|[^[:alnum:]_])(xargs|eval)([^[:alnum:]_]|$)'
+BC_STATEWRITE='(sed([[:space:]]+-[a-zA-Z]+)*[[:space:]]+-i[^|;&]*\.claude/lazymode|(^|[|;&[:space:]])(tee|mv|cp|rm|truncate)[[:space:]][^|;&]*\.claude/lazymode|>[[:space:]]*[^|;&[:space:]]*\.claude/lazymode)'   # 옛 grep -E 식 그대로
+BC_SETSTATE_RUN='^[[:space:]]*(([^[:space:]]*/)?(bash|sh|zsh)[[:space:]]+)?[^[:space:]<>]*set-state\.sh([[:space:]]+[^[:space:]<>]+)*[[:space:]]*$'
+bash_cmd_normalize() { # <명령> → BC_N: ① 줄 잇기를 지우고 ② " ' \ 를 모두 지운다(결과는 전역 — 서브셸을 띄우지 않으려고)
+  local c="${1//"$BC_LINECONT"/}"
+  c="${c//\"/}"; c="${c//\'/}"; BC_N="${c//\\/}"
+}
+bc_line_match() { # <정규식> <글자> — 개행으로 나뉜 줄 가운데 하나라도 걸리면 rc 0(grep 처럼 줄을 넘지 않는다)
+  local re="$1" rest="$2" line
+  while :; do
+    line="${rest%%"$BC_NL"*}"
+    [[ $line =~ $re ]] && return 0
+    [ "$line" = "$rest" ] && return 1
+    rest="${rest#*"$BC_NL"}"
+  done
+}
+bc_split() { # <N> — SPLIT: 공백으로 가른 낱말 가운데 $·백틱이 있고 set-·-stat 를 담고 set-state 는 담지 않는 것이 있으면 rc 0
+  local w rc=1 noglob=0
+  case $- in *f*) noglob=1 ;; esac
+  set -f   # 낱말 가르기에서 glob 이 풀리지 않게
+  for w in $1; do
+    case "$w" in *'$'*|*'`'*) ;; *) continue ;; esac
+    case "$w" in *set-state*) ;; *set-*|*-stat*) rc=0; break ;; esac
+  done
+  [ "$noglob" = 1 ] || set +f
+  return "$rc"
+}
+bc_state_write_check() { # <원래 명령> — 조각(; | & 개행)마다 쓰기 꼴을 보고, 걸린 조각이 set-state 실행 조각이 아니면 exit 2
+  local rest frag
+  rest="${1//"$BC_LINECONT"/}"
+  rest="${rest//[;|&]/$BC_NL}"
+  while :; do
+    frag="${rest%%"$BC_NL"*}"
+    if [[ $frag =~ $BC_STATEWRITE ]]; then
+      bash_cmd_normalize "$frag"
+      if ! [[ $BC_N =~ $BC_SETSTATE_RUN ]]; then
+        echo "[gate-guard] 상태파일은 훅 소유 — Bash 쓰기(sed -i·tee·redirect·mv·rm 등)로 SPEC/MODE/DEBT 를 직접 바꾸는 것은 차단됩니다. 상태 기록은 'bash ~/.claude/hooks/set-state.sh <명령>' 이 유일한 경로입니다." >&2
+        exit 2
+      fi
+    fi
+    [ "$frag" = "$rest" ] && return 0
+    rest="${rest#*"$BC_NL"}"
+  done
+}
+
 if [ "$IS_BASH" = "1" ]; then
-  B_CMD=$(echo "$HOOK_INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null || true)
-  # 상태파일 대상 Bash **쓰기** backstop 차단 (구현 리뷰 I1) — **상태검증(ensure_valid)보다 먼저**:
-  # lock 실패(검증 불가)가 이 차단을 우회하지 못하게 한다(post-fix 재점검 교정). 예외 = set-state.sh 경유.
-  # 경로 매칭은 `[^|;&]*` — 파이프·세미콜론·&를 넘지 않아 "rm /tmp/x; grep 상태읽기" 오탐 차단(post-fix 교정).
+  # agent_id 와 명령을 jq 한 번으로(첫 줄 = agent_id — 개행은 공백으로 바꿈, 나머지 = 명령). 빈 agent_id = 메인.
+  B_IN=$(echo "$HOOK_INPUT" | jq -r '((.agent_id // "") | tostring | gsub("[\r\n]"; " ")) + "\n" + ((.tool_input.command // "") | tostring)' 2>/dev/null || true)
+  B_AGENT="${B_IN%%"$BC_NL"*}"
+  B_CMD="${B_IN#*"$BC_NL"}"
+  # ② 상태파일 대상 Bash **쓰기** backstop 차단 (구현 리뷰 I1). 예외는 "set-state.sh 를 실행하는 조각"뿐(A7) —
+  # 명령 어디든 set-state.sh 글자가 있으면 건너뛰던 옛 예외는 `… >> .claude/lazymode/<sid> # set-state.sh` 를 통과시켰다.
+  # 조각을 ; | & 개행으로 나누므로 "rm /tmp/x; grep 상태읽기" 는 오탐하지 않는다(post-fix 교정과 같다).
   # **한계 명시(§0.6 — 수용 리스크)**: 결정론 backstop 이지 완전 차단이 아니다 — Bash 의미론은 훅이 관찰
-  # 불가(perl -pi·dd·변수 간접 리다이렉트·명령에 set-state.sh 문자열을 섞는 자가 우회 등은 미탐). 유일
-  # 기록 경로 준수는 절차 규칙이고, 이 패턴은 흔한 실수·편의 우회만 잡는다.
-  # 상태파일 Bash 쓰기 차단 — lazymode 아래 쓰기 패턴 전부(문자열 패턴으로 .events 예외를 두려 했으나
-  # regex 토큰 경계≠셸 word-splitting(tab·>·심링크)으로 상태파일 쓰기 우회가 신설됨을 리뷰 loop1이 실증
-  # (P0). detect-layer 는 훅 서브프로세스라 이 Bash 가드 대상이 아니므로 .events 예외 자체가 불필요.
-  if printf '%s' "$B_CMD" | grep -q '\.claude/lazymode' \
-     && ! printf '%s' "$B_CMD" | grep -q 'set-state\.sh' \
-     && printf '%s' "$B_CMD" | grep -qE '(sed([[:space:]]+-[a-zA-Z]+)*[[:space:]]+-i[^|;&]*\.claude/lazymode|(^|[|;&[:space:]])(tee|mv|cp|rm|truncate)[[:space:]][^|;&]*\.claude/lazymode|>[[:space:]]*[^|;&[:space:]]*\.claude/lazymode)'; then
-    echo "[gate-guard] 상태파일은 훅 소유 — Bash 쓰기(sed -i·tee·redirect·mv·rm 등)로 SPEC/MODE/DEBT 를 직접 바꾸는 것은 차단됩니다. 상태 기록은 'bash ~/.claude/hooks/set-state.sh <명령>' 이 유일한 경로입니다." >&2
-    exit 2
+  # 불가(perl -pi·dd·변수 간접 리다이렉트 등은 미탐). 유일 기록 경로 준수는 절차 규칙이고, 이 패턴은 흔한 실수·편의 우회만 잡는다.
+  # .events 예외는 두지 않는다(regex 토큰 경계≠셸 word-splitting 으로 우회가 생김을 리뷰 loop1 이 실증 — detect-layer 는
+  # 훅 서브프로세스라 이 가드 대상이 아니다).
+  case "$B_CMD" in *.claude/lazymode*) bc_state_write_check "$B_CMD" ;; esac
+  bash_cmd_normalize "$B_CMD"
+  B_HAS=0; case "$BC_N" in *set-state*) B_HAS=1 ;; esac
+  B_META=0; case "$BC_N" in *'$'*|*'`'*) B_META=1 ;; esac   # SPLIT 은 $·백틱 낱말이 있어야 서므로 이것으로 먼저 거른다
+  if [ -n "$B_AGENT" ]; then
+    # ③ 워커 차단(R11 · A2): OLD 또는 VERBMETA 또는 (HAS 그리고 META) 또는 SPLIT. 실행 꼴(env·bash·{ } 등)은 보지 않는다.
+    if { [ "$B_HAS" = 1 ] && { bc_line_match "$BC_OLD" "$BC_N" || bc_line_match "$BC_VERBMETA" "$BC_N" \
+           || [ "$B_META" = 1 ] || [[ $BC_N =~ $BC_METAWORD ]]; }; } \
+       || { [ "$B_META" = 1 ] && bc_split "$BC_N"; }; then
+      echo "[gate-guard] 상태 기록은 메인만 — 워커는 set-state.sh 기록 명령(spec-approved·mode·emergency·debt-clear·gate-pass·task-switch·task-close)을 부르지 않는다. 조회는 \`set-state.sh tasks\`(변수 없이). set-state 글자와 \`\$\`·백틱·xargs·eval이 한 명령에 있으면 무엇을 부르는지 글자로 알 수 없어 막는다 — 읽기·검색이 목적이면 경로를 글자 그대로 쓰고 변수를 빼거나, 명령을 둘로 나누거나, 패턴을 \`set-stat[e]\`처럼 쓴다." >&2
+      exit 2
+    fi
+  elif { [ "$B_HAS" = 1 ] && { case "$BC_N" in *task-switch*) true ;; *) false ;; esac \
+           || bc_line_match "$BC_VERBMETA" "$BC_N" || [[ $BC_N =~ $BC_METAWORD ]]; }; } \
+       || { [ "$B_META" = 1 ] && bc_split "$BC_N"; }; then
+    # ④ 메인 전환 승인 창(F2): (HAS 그리고 task-switch) 또는 VERBMETA 또는 SPLIT 또는 (HAS 그리고 xargs·eval 낱말).
+    #   "HAS 그리고 META" 로는 묻지 않는다 — 메인의 실제 기록 꼴은 거의 늘 $ 를 담는다(PATH="$HOME/…"·$S). 하위 명령이
+    #   글자 그대로면 set-state 는 그 하위 명령만 돌므로 뒤 인자의 메타는 전환을 만들 수 없다.
+    B_REASON="[gate-guard] 지금 작업을 바꾸는 명령이거나, set-state 하위 명령을 글자 그대로 읽을 수 없는 명령 — 바꾼 뒤 메인과 돌고 있는 워커의 L1 쓰기는 그 작업의 합의로 판정된다. 명령: ${B_CMD:0:200}"
+    jq -cn --arg r "$B_REASON" \
+      '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}' \
+      2>/dev/null \
+      || printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[gate-guard] 지금 작업을 바꾸는 명령이거나, set-state 하위 명령을 글자 그대로 읽을 수 없는 명령 — 명령을 확인하세요."}}\n'
+    exit 0
   fi
   if ! state_ensure_valid "$STATE"; then
     echo "[gate-guard] 경고: 상태 검증 실패 — 모드 리마인더를 적용 못 했습니다(Bash·비차단, 상태쓰기 차단은 위에서 이미 적용). .claude/lazymode/$SESSION_ID 확인." >&2
