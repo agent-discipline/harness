@@ -176,12 +176,12 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
 ├── agents/
 │   └── explorer.md            #   탐색 전담 서브에이전트(Sonnet·Read/Grep/Glob만) — core §5 탐색 위임 (v4.3, deploy 대상 — ~/.claude/agents 는 repo가 정본)
 ├── hooks/                     # 강제 계층 (배포: bash hooks/deploy.sh) — 활성 훅(core §6) = git-guard · codex-scan · gate-guard · session-mode-guard · reinject-mode · task-mode-guard · detect-layer · capture-decision · reread-track 아홉(등록은 `~/.claude/settings.json` — 배포 제외, 아래 "설치" 절). 나머지는 라이브러리(state-lib) · CLI(set-state) · 배포(deploy.sh) · 테스트(tests/)
-│   ├── gate-guard.sh          #   L0/L1 판별(C1·C2) + SPEC→MODE 게이트 + lazy per-diff 차단 + 고정 지시 파일 쓰기 ask + 메인의 L1 직접 쓰기에 작업 폴더당 1회 알림(차단 아님) + 요구 대조 표의 `닫음` 빈 칸 · 판정 불가면 L1 쓰기 차단(메인·워커 · 긴급은 알림만)
-│   ├── state-lib.sh           #   상태 SCHEMA=4 (MODE·SPEC·PENDING_GATE·DEBT·TASK_PATH) — flock 원자쓰기·quarantine · 경로 해소(조상 앵커→git 워크트리 루트→cwd) · 자기무시 .gitignore 보장(rc 0/1/2/3)
-│   ├── set-state.sh           #   상태 기록 유일 경로 CLI (mode | spec-approved | emergency | debt-clear | gate-pass)
-│   ├── task-mode-guard.sh     #   메인의 새 작업 폴더(spec·log Write) → SPEC·MODE 리셋 · 워커(agent_id)의 Write 는 무시 · 그 폴더를 요구 대조 사이드카(<sid>.req-check-paths)에 (DEBT 는 유지 — 크로스-태스크 빚)
-│   ├── session-mode-guard.sh  #   SessionStart 상태 시드·복구·quarantine · 압축 시각(.compact) 기록 · 고정 지시
-│   ├── reinject-mode.sh       #   매 턴 모드·빚(DEBT)·압축 뒤 미독·요구 대조(위반·판정 불가·열린 빈 칸)·고정 지시(~/.claude/standing-instructions.md) 재주입
+│   ├── gate-guard.sh          #   L0/L1 판별(C1·C2) + SPEC→MODE 게이트 + lazy per-diff 차단 + 고정 지시 파일 쓰기 ask + 메인의 L1 직접 쓰기에 작업 폴더당 1회 알림(차단 아님) + 요구 대조 표의 `닫음` 빈 칸 · 판정 불가면 L1 쓰기 차단(메인·워커 · 긴급은 알림만) · Bash: 상태 파일 쓰기 꼴 차단 · 워커의 set-state 기록 명령 차단 · 메인의 `task-switch`와 하위 명령을 글자로 읽을 수 없는 set-state 명령에 승인 창(ask) · 보관한 작업이 있을 때 워커의 L1 쓰기에 "지금 작업의 합의로 판정됐다" 알림(차단 아님)
+│   ├── state-lib.sh           #   상태 SCHEMA=5 (맨 위 MODE·SPEC·PENDING_GATE·TASK_PATH = 지금 작업 · `PARKED=` 줄 = 보관한 작업 · DEBT = 세션 공통) — 작업 등록·전환·지우기·clear 함수 · flock 원자쓰기·quarantine(옛 파일의 `DEBT=1`만 옮김) · 경로 해소(조상 앵커→git 워크트리 루트→cwd) · 자기무시 .gitignore 보장(rc 0/1/2/3)
+│   ├── set-state.sh           #   상태 기록 유일 경로 CLI (mode | spec-approved | emergency | debt-clear | gate-pass | task-switch <폴더> | task-close <폴더> | tasks — 기록은 메인만)
+│   ├── task-mode-guard.sh     #   메인의 새 작업 폴더(spec·log Write) → 작업 등록(그 폴더가 지금 작업, SPEC=0·MODE=UNSET 부터 · 앞 작업은 보관 줄로) · 보관된 폴더에 Write 는 무변경 · 워커(agent_id)의 Write 는 무시 · 그 폴더를 요구 대조 사이드카(<sid>.req-check-paths)에 (DEBT 는 유지 — 크로스-태스크 빚)
+│   ├── session-mode-guard.sh  #   SessionStart 상태 시드·복구·quarantine · clear 는 보관한 작업도 지움 · 압축 시각(.compact) 기록 · 고정 지시
+│   ├── reinject-mode.sh       #   매 턴 모드·빚(DEBT)·`[작업]` 줄(지금 작업과 보관한 작업)·압축 뒤 미독·요구 대조(위반·판정 불가·열린 빈 칸)·고정 지시(~/.claude/standing-instructions.md) 재주입
 │   ├── git-guard.sh           #   push 네이티브 승인(ask) 위임 + 커밋/gh 발행 attribution 하드 차단
 │   ├── codex-scan.sh          #   codex 호출 명령의 시크릿 backstop
 │   ├── detect-layer.sh        #   관측 전용 이벤트 사이드카(세션별 `<sid>.events` — InstructionsLoaded·ConfigChange·SubagentStop)
@@ -209,6 +209,22 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
 - 알림의 한계: 새로 시작한 세션에서만 본다(resume·clear·compact 제외) · 같은 상태 디렉토리에서 가장 최근의 다른 세션 하나만 본다 · 알리기만 한다(되돌리기·커밋은 하지 않는다) · git이 2초 안에 답하지 않거나 실패하면 알리지 않는다.
 - 고정 지시: `~/.claude/standing-instructions.md`의 줄(`#` 줄·빈 줄 제외)을 `[고정 지시] ` 접두로 매 턴과 세션 시작·압축 직후에 넣는다. 본문 1,500자에서 자른다. 이 파일을 Edit·Write로 고치면 gate-guard가 네이티브 승인 창(ask)을 띄운다(모든 세션에 매 턴 들어가므로 — 서브에이전트 호출·심링크 경유도 같다). 파일이 없으면 종전 출력과 같다.
 
+### 작업 폴더마다 게이트 상태 (v4.13)
+
+- **무엇을 하나**: 세션 상태 파일(SCHEMA=5)의 맨 위 키(`MODE`·`SPEC`·`PENDING_GATE`·`TASK_PATH`)가 지금 작업이고, 다른 작업은 `PARKED=<SPEC> <MODE> <PENDING_GATE> <폴더>` 줄로 보관한다. `DEBT`는 세션 공통 한 줄이다. 메인이 새 작업 폴더에 `log.md`·`requirement-spec.md`를 Write하면 그 폴더가 지금 작업으로 등록되고(UNSET·SPEC=0부터) 앞 작업은 값 그대로 보관된다. 이미 보관된 폴더에 Write해도 상태는 바뀌지 않는다.
+- **명령**: `set-state.sh task-switch <폴더>` — 보관한 작업으로 돌아간다(합의를 만들지 않고 보관 값을 되살린다 · gate-guard가 메인에게 승인 창 · 이해 게이트 대기 중에는 거부 · 등록 안 된 `docs/plans/` 아래 폴더에 log.md나 명세서가 있으면 UNSET·SPEC=0으로 등록). `task-close <폴더>` — 끝난 작업의 합의를 지운다(지금 작업이면 지금 작업 없음 = L1 막힘 · 폴더와 문서는 그대로). `tasks` — 지금 작업과 보관한 작업 목록. `spec-approved`는 지금 작업이 없으면 거부한다. 쓰는 기준 = `playbooks/writing/work-records.md` "작업 경계".
+- **한계**:
+  - 워커의 코드 쓰기는 메인의 지금 작업으로 판정된다(워커를 작업에 묶는 것은 다음 단계). 보관한 작업이 있으면 워커에게 알리기만 한다.
+  - 다른 작업으로 바꾸면 그 작업의 `requirement-spec.md`·`log.md`·`decisions.md`가 압축 뒤 Read 대상이 된다. 세션 시작의 남은 기록 알림은 직전 세션의 지금 작업 폴더만 본다(보관한 작업 폴더는 보지 않는다).
+  - 같은 폴더가 대소문자나 유니코드 정규화가 다른 철자로 들어오면 다른 작업으로 등록된다(경로를 글자 그대로 비교한다).
+  - Bash 명령 글자 판정(워커의 상태 기록 명령 차단, 메인의 전환 승인 창)은 `set-state.sh` 이름이 글자 그대로 있을 때만 선다(대소문자는 무시). 이름을 변수·글롭·중괄호·ANSI-C 따옴표로 꾸민 꼴, 여러 줄로 나눠 쓴 꼴, 스크립트·alias·심링크로 감싼 꼴은 잡지 못한다. 넓히면 다른 프로젝트의 `--set-string` 같은 명령을 막는다.
+  - 넘치게 막는 것: 워커는 `set-state.sh` 이름과 기록 하위 명령 낱말이 같은 줄에 있거나, 이름과 `$`·백틱·중괄호·글롭·`xargs`·`eval`이 한 명령에 있으면 읽기 명령도 막힌다(명령을 나누거나 검색 패턴을 `set.state`처럼 쓴다). 메인은 이름 뒤 낱말에 중괄호·글롭이 있으면 승인 창이 뜬다. 이 저장소처럼 `set-state.sh`를 글로 자주 쓰는 곳에서 걸린다.
+  - 상태 파일 Bash 쓰기 차단은 흔한 꼴만 잡는다. 못 잡는 것: `cd` 뒤 상대 경로, 목록 밖 명령(`install`·`perl -pi`·`dd`), 절대 경로 동사(`/bin/rm`)와 `sed -Ei`·`--in-place`, 따옴표 안 `|`·`;`가 든 sed 식, `>&`, `.claude//lazymode` 같은 철자. 넘치게 막는 것: 상태 디렉토리 이름과 쓰기 동사를 글로 쓴 명령(커밋 메시지·검색), 상태 파일을 읽으며 `>` 글자를 쓰는 명령(`grep '>' <상태 파일>` — 따옴표를 지우고 보므로 리디렉션으로 읽힌다).
+  - Write·Edit 도구로 대소문자만 다른 상태 파일 경로를 쓰면 하드 거부를 비켜 간다(대소문자 무시 파일시스템).
+  - 전환·지우기·새 폴더 등록 때 아직 옮겨지지 않은 질문·답은 바뀐 지금 작업의 `decisions.md`로 간다(알림만).
+  - 기록 명령(`spec-approved` 등)과 새 작업 등록이 동시에 돌면 합의가 새 작업에 적힐 수 있다 — 한 턴에 나란히 부르지 않는다.
+  - 배포하면 살아 있는 세션의 상태 파일(옛 SCHEMA)이 격리되어 합의를 다시 묻는다(`DEBT=1`은 새 파일로 옮겨진다).
+
 ## 검증 강도 (stakes 비례 — core §4)
 
 | stakes | 외부 검색 | 리뷰 | 테스트 설계 |
@@ -232,6 +248,7 @@ bash hooks/tests/run.sh          # 훅 테스트
 
 ## 이력
 
+- **v4.13 (2026-12-18)**: 작업 폴더마다 게이트 상태 — 상태 SCHEMA=5(지금 작업은 맨 위 키, 다른 작업은 `PARKED` 줄, `DEBT`는 세션 공통) · 새 작업 폴더 Write = 등록 · `set-state.sh` `task-switch`(메인 승인 창)·`task-close`·`tasks` · 재주입 `[작업]` 줄 · 워커의 상태 기록 명령 차단 · core §1 "리셋" → "등록"과 재합의 한계 문장 · `work-records.md` "작업 경계"(규칙 29~35)와 log 타임라인을 제목 줄 + 불릿으로(규칙 11 · `templates/log.md`) · 위 "작업 폴더마다 게이트 상태" 절(core 15,216 → 15,356자)
 - **v4.12 (2026-12-17)**: 바뀌지 않은 함수에 호출자를 더한 변경의 리뷰 범위 — `review.md` ⓪ packet grep에 새로 부르는 기존 함수(이 저장소에 정의된 것)와 ⓪′ "금지영역은 고치지 않는 곳이지 읽지 않는 곳이 아니다"(리뷰어 프롬프트에 — 명세가 읽기까지 막았거나 미러에 없는 곳은 빼고) · `review-lenses.md` 동시성 렌즈에 한 프로그램 안의 비동기. 구현 쪽(`build-less.md`)은 넣지 않음(다음 작업 후보). 리뷰는 3루프 상한에서 `review unresolved` → 사용자 결정으로 루프 4~6. 근거: 다른 저장소의 실측 2건(재시도 대기열과 새 진입점의 겹침을 리뷰가 놓침). 명세·기록: `docs/plans/2026-12-17/review-scope-unchanged-callee/`
 - **v4.11 (2026-12-04)**: 설계 의사결정 문서를 뺌 — `playbooks/decisions/` 여섯(분기표 다섯과 길목 `ROUTING.md`(전환 기준 포함))과 그것을 가리키던 문장 · core §4 덜 만드는 순서 ⑤의 전환 기준 가리킴과 §8 표의 줄(core 15,370 → 15,216자) · 명세 템플릿 2절의 호출과 메시지의 등급 표와 7절의 "새 의존성·새 기술을 더할 때". 가리킴만이 아니라 규칙이던 것도 함께 뺐다 — 명세 7절의 맡김 선택(그때마다 묻는다 / 라이브러리는 알아서 정하고 기록한다, 운영 기술은 묻는다 / 알아서 정하고 기록한다)과 그것에 딸린 것(`task-units.md` §4의 맡긴 결정 예외, §5의 로컬 실험 프로젝트 예외, 새로 들인 기술의 설명 문서, 새 배포물을 묻는 것). 이제 새 의존성·새 기술은 그때마다 묻는다(core ⑤ "들일지는 구현 중에 생겨도 멈추고 사용자에게 묻는다(AskUserQuestion — 선택지와 자유 서술)"). 내용은 하네스 밖의 학습 노트로 옮겼고, 설계의 방향은 core §1의 인터뷰(객관식 선택지와 자유 서술)에서 받는 원래 방식으로 돌아간다. 명세·근거: `docs/plans/2026-12-04/decisions-to-study-note/`
 - **v4.10 (2026-11-28)**: task를 닫기 전 요구 대조 — core §4 새 줄 · `task-units.md` §3(옮기는 법 · 검증 앞 대조와 닫기 전 재확인 · 넘김은 §4 로 묻기 · 큰 표는 읽기 전용 Opus 워커) · log 템플릿 "요구 대조" 표(표지 · 고정 머리 줄 · 상태 칸) · 명세 템플릿 9절 결과 칸 · work-records 규칙 10 · 훅: state-lib 표 파서와 사이드카 · gate-guard 차단 · reinject 알림 · task-mode-guard 가 워커의 Write 로 리셋하지 않음 · core §6 활성 훅 목록을 README 로(core 15,390 → 15,370자). 근거: deploy-study-note ⑬ 실측(닫은 task 에 빠진 요구 다섯 — 테스트 · 리뷰 · 회수가 잡은 것 0) · 명세 · 실측 기록: `docs/plans/2026-11-27/close-out-requirement-check/`
