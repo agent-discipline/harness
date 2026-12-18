@@ -202,10 +202,11 @@ state_get() {
 
 # UNSET 기본 상태를 temp+mv로 쓴다. **호출자가 이미 flock 보유**(여기서 락 재획득 안 함). rc!=0 = 실패.
 # state_ensure_valid 의 부재-시드·격리후-재생성 공통 경로(중첩 flock 회피 — 단일 임계구역 유지).
+#   둘째 인자 = DEBT 값(기본 0 — 격리가 옛 파일의 빚을 옮길 때만 1).
 _state_seed_unset() {
-  local p="$1" tmp
+  local p="$1" debt="${2:-0}" tmp
   tmp=$(mktemp "$(dirname -- "$p")/.state.XXXXXX" 2>/dev/null) || return 1
-  printf 'SCHEMA=%s\nMODE=UNSET\nSPEC=0\nPENDING_GATE=0\nDEBT=0\n' "$STATE_SCHEMA" > "$tmp" 2>/dev/null \
+  printf 'SCHEMA=%s\nMODE=UNSET\nSPEC=0\nPENDING_GATE=0\nDEBT=%s\n' "$STATE_SCHEMA" "$debt" > "$tmp" 2>/dev/null \
     || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$p" 2>/dev/null || { rm -f "$tmp"; return 1; }
 }
@@ -282,7 +283,7 @@ state_set() {
 #   판정: ① 타입 이상(존재하나 정규 파일 아님 = 디렉토리/fifo, 또는 심링크) ② 1행 SCHEMA≠5(미지·구 스키마 — =3·=4 포함)
 #         ③ MODE 값이 enum 밖(구 모드값 포함) ④ SPEC/PENDING_GATE/DEBT 가 **정확히 1회** 존재하지 않음(유실=0회 또는
 #            중복=2회+) 또는 값 enum 위반 ⑤ 알려진 키 중복(2회+) ⑥ 파일 안 CR ⑦ PARKED 줄 꼴 틀림·경로 중복·경로 = TASK_PATH
-#            → 손상 → <path>.corrupt-<epoch> rename → UNSET 새 파일(보관 줄도 함께 — fail-closed).
+#            → 손상 → <path>.corrupt-<epoch> rename → UNSET 새 파일(보관 줄도 함께 — fail-closed. 옛 파일의 `DEBT=1` 줄만 옮긴다).
 #   부재: 같은 flock 안에서 UNSET 재생성(init-if-absent — rename→재생성 TOCTOU 공백 창 제거).
 #   전 과정 flock(-w 2, quarantine·재생성이 원자적으로 보이도록) — 동시 훅의 이중 격리 방지.
 # 종료: rc 0 = 유효/재생성 완료(전역 STATE_QUARANTINED ∈ {0,1}로 격리 여부 노출),
@@ -347,11 +348,19 @@ state_ensure_valid() {
       fi
     fi
     [ "$corrupt" = 0 ] && { printf 'V'; exit 0; }
+    # 긴급 빚은 격리를 넘어 옮긴다(DEBT 는 세션 공통 — 조용히 사라지면 안 된다). 이름 바꾸기 전, 잠금 안에서 읽는다.
+    #   정규 파일에 줄 전체가 정확히 `DEBT=1` 인 줄이 하나라도 있으면 1. 읽기 실패(grep rc 2+)도 1(없다고 보지 않는다).
+    #   타입 이상(디렉토리·fifo·심링크)은 읽지 않는다 → 0. 합의·PENDING_GATE·TASK_PATH·보관 줄은 옮기지 않는다.
+    debt=0
+    if [ -f "$p" ] && [ ! -L "$p" ]; then
+      grc=0; grep -qx 'DEBT=1' -- "$p" 2>/dev/null || grc=$?
+      [ "$grc" = 1 ] || debt=1
+    fi
     # 격리: <path>.corrupt-<epoch> (충돌 시 -N suffix). rename 실패 = 원본 보존 + E(rm 금지).
     ts=$(date +%s 2>/dev/null || echo 0); dest="$p.corrupt-$ts"; n=0
     while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n+1)); dest="$p.corrupt-$ts-$n"; done
     mv -f -- "$p" "$dest" 2>/dev/null || { printf 'E'; exit 0; }
-    _state_seed_unset "$p" || { printf 'E'; exit 0; }
+    _state_seed_unset "$p" "$debt" || { printf 'E'; exit 0; }
     printf 'Q'
   )
   case "$r" in

@@ -366,6 +366,105 @@ test_ss_27() { # [U2 · 2.2 · 7.2 R6] 유효한 SCHEMA=4 파일(SPEC=1·auto·T
   assert_file_not_contains "$STATE" 'TASK_PATH=' r6-no-autoconvert-taskpath
 }
 
+# ── RK-FIX3 T2 · 격리할 때 긴급 빚(DEBT=1)은 새 파일로 옮긴다(DEBT 는 세션 공통 — 작업을 넘어 따라다니는 빚).
+#   합의(MODE·SPEC·PENDING_GATE) · TASK_PATH · 보관 줄은 옮기지 않는다(옛 SCHEMA=4 는 다시 묻는다).
+#   옮기는 조건 = 격리되는 파일에 줄 전체가 정확히 `DEBT=1` 인 줄이 하나라도 있음(두 줄 · DEBT=0 과 섞임 포함 — 빚 알림이 조용히
+#   사라지는 쪽보다 확인 한 번이 드는 쪽이 안전). DEBT=0 만 · 줄 없음 · DEBT=1x · DEBT=11 은 DEBT=0.
+_ss_old4() { # <DEBT 줄들(끝 개행 포함, 빈 값 = 줄 없음)> — SCHEMA=4 · auto · SPEC=1 · TASK_PATH=a 꼴을 STATE 에 쓰고 $SANDBOX/old 에 사본
+  local a; a=$(_ss_task_dir a)
+  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\n%sTASK_PATH=%s\n' "$1" "$a" > "$STATE"
+  cp "$STATE" "$SANDBOX/old"
+}
+_ss_debt_carried() { # <want DEBT> <assert-prefix> — 격리 하나 · 사본은 옛 내용 그대로 · 새 파일 SCHEMA=5·UNSET·SPEC=0·PENDING=0·DEBT=<want> · TASK_PATH·보관 줄 없음
+  [ "$(_ss_corrupt_n)" = "1" ] || fail "$2-one-quarantine"
+  cmp -s "$SANDBOX/old" "$(ls -d "$STATE".corrupt-* | head -1)" || fail "$2-quarantine-holds-original"
+  assert_state SCHEMA 5 "$2-schema"
+  assert_state MODE UNSET "$2-mode"
+  assert_state SPEC 0 "$2-spec"
+  assert_state PENDING_GATE 0 "$2-pending"
+  assert_single_line DEBT "$2-debt-single"
+  assert_state DEBT "$1" "$2-debt"
+  assert_file_not_contains "$STATE" 'TASK_PATH=' "$2-no-taskpath"
+  [ "$(_ss_parked_n)" = "0" ] || fail "$2-no-parked"
+}
+
+test_ss_68() { # [RK-FIX3 T2] SCHEMA=4 · DEBT=1 한 줄 → gate-guard Pre 격리 뒤 새 파일 DEBT=1(합의 · TASK_PATH 는 옮기지 않음)
+  _ss_old4 $'DEBT=1\n'
+  mkdir -p "$REPO/src"
+  run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+  assert_exit 2 debt-carry-gg-block
+  _ss_debt_carried 1 debt-carry-gg
+}
+
+test_ss_69() { # [RK-FIX3 T2] SCHEMA=4 · DEBT=1 한 줄 → reinject(UserPromptSubmit) 격리 뒤 새 파일 DEBT=1 · 출력에 빚 줄(test_rm_03 문구)
+  _ss_old4 $'DEBT=1\n'
+  run_hook_stdout reinject-mode.sh "$(json_prompt '계속 진행해줘')"
+  assert_exit 0 debt-carry-ri-exit
+  _ss_debt_carried 1 debt-carry-ri
+  assert_stdout_match '긴급 빚 미해소' debt-carry-ri-line
+}
+
+test_ss_70() { # [RK-FIX3 T2] SCHEMA=4 · DEBT=1 한 줄 → set-state(spec-approved · tasks) 격리 뒤 새 파일 DEBT=1
+  local c
+  for c in spec-approved tasks; do
+    rm -f "$STATE".corrupt-*
+    _ss_old4 $'DEBT=1\n'
+    set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" "$c" "$STATE" >/dev/null 2>&1; set -e
+    _ss_debt_carried 1 "debt-carry-ss-$c"
+  done
+}
+
+test_ss_71() { # [RK-FIX3 T2 대조군] DEBT=0 · DEBT 줄 없음 · DEBT=1x · DEBT=11 → 격리 뒤 새 파일 DEBT=0 (gate-guard · reinject 빚 줄 없음)
+  local d i=0
+  for d in $'DEBT=0\n' '' $'DEBT=1x\n' $'DEBT=11\n'; do
+    i=$((i+1))
+    rm -f "$STATE".corrupt-*
+    _ss_old4 "$d"
+    mkdir -p "$REPO/src"
+    run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+    assert_exit 2 "debt-nocarry-gg-block-$i"
+    _ss_debt_carried 0 "debt-nocarry-gg-$i"
+    rm -f "$STATE".corrupt-*
+    _ss_old4 "$d"
+    run_hook_stdout reinject-mode.sh "$(json_prompt '계속 진행해줘')"
+    _ss_debt_carried 0 "debt-nocarry-ri-$i"
+    assert_stdout_no_match '긴급 빚 미해소' "debt-nocarry-ri-line-$i"
+  done
+}
+
+test_ss_73() { # [RK-FIX3 T2] DEBT=1 줄이 둘이거나 DEBT=0 과 섞여도(순서 둘 다) 하나라도 있으면 → 격리 뒤 새 파일 DEBT=1 (gate-guard · reinject 빚 줄)
+  local d i=0
+  for d in $'DEBT=1\nDEBT=1\n' $'DEBT=0\nDEBT=1\n' $'DEBT=1\nDEBT=0\n'; do
+    i=$((i+1))
+    rm -f "$STATE".corrupt-*
+    _ss_old4 "$d"
+    mkdir -p "$REPO/src"
+    run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+    assert_exit 2 "debt-multi-gg-block-$i"
+    _ss_debt_carried 1 "debt-multi-gg-$i"
+    rm -f "$STATE".corrupt-*
+    _ss_old4 "$d"
+    run_hook_stdout reinject-mode.sh "$(json_prompt '계속 진행해줘')"
+    _ss_debt_carried 1 "debt-multi-ri-$i"
+    assert_stdout_match '긴급 빚 미해소' "debt-multi-ri-line-$i"
+  done
+}
+
+test_ss_72() { # [RK-FIX3 T2] 같은 격리 경로의 다른 손상(SCHEMA=5 · DEBT=1 · 보관 줄 MODE 가 enum 밖) → 새 파일 DEBT=1 / 같은 꼴 DEBT=0 이면 DEBT=0
+  local want
+  _ss_parked_base
+  for want in 1 0; do
+    rm -f "$STATE".corrupt-*
+    printf '%s' "${SS_BASE/DEBT=0/DEBT=$want}" > "$STATE"
+    printf 'PARKED=1 fast 0 %s\n' "$(_ss_task_dir d)" >> "$STATE"
+    cp "$STATE" "$SANDBOX/old"
+    mkdir -p "$REPO/src"
+    run_hook gate-guard.sh "$(json_file PreToolUse Write "$REPO/src/a.c")"
+    assert_exit 2 "debt-carry-parked-$want-block"
+    _ss_debt_carried "$want" "debt-carry-parked-$want"
+  done
+}
+
 # ── U2 · 설계 2.2 · 7.2 "검증" — PARKED 줄 검증. 대조군(유효한 보관 줄)이 먼저 통과해야 손상 판정이 그 줄 때문임을 안다.
 #   유효 바탕 = SCHEMA=5 · auto · SPEC=1 · TASK_PATH=a · 보관 줄 둘(값이 다른 것 · 경로에 공백 · = · 탭).
 _ss_parked_base() { # → SS_BASE(글자), SS_A · SS_B · SS_C(실재 폴더)

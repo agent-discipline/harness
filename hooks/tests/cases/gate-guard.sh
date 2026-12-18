@@ -1349,3 +1349,19 @@ test_gt_122() { # [RK-FIX2 · N5] 실행 예외를 흉내 낸 상태 파일 쓰�
   [ "$HOOK_EXIT" = "0" ] || { _gt_bdbg "$c"; fail rk2-sw-mimic-ctl-pass; }
   if printf '%s' "$HOOK_STDERR" | grep -q '훅 소유'; then _gt_bdbg "$c"; fail rk2-sw-mimic-ctl-no-msg; fi
 }
+
+test_gt_123() { # [RK-FIX3 T1 · N3ⓑ] 메인: 이름과 첫 인자 사이에 리디렉션이 끼어도 첫 인자의 메타($)를 본다 → 승인 창
+  _gt_bbase
+  # 대조(지금도 ask): 리디렉션 없는 소문자 꼴
+  _gt_main_ask_all rk3-main-redir-lower 'bash ~/.claude/hooks/set-state.sh $C /x'
+  _gt_main_ask_all rk3-main-redir-ask \
+    'X=itch; C=task-sw$X; bash "$HOME/.claude/hooks/set-state.sh" 2>&1 "$C" /x "$S"' \
+    'bash ~/.claude/hooks/set-state.sh </dev/null $C /x' \
+    'bash ~/.claude/hooks/set-state.sh>/dev/null $C /x' \
+    'bash ~/.claude/hooks/set-state.sh 2>/dev/null >/tmp/o $C /x'
+  # 대조군: 첫 인자가 글자 그대로면 리디렉션 · 뒤 인자의 $ 가 있어도 묻지 않는다
+  _gt_main_no_ask_all rk3-main-redir-ctl \
+    'bash "$HOME/.claude/hooks/set-state.sh" 2>&1 spec-approved "$S"' \
+    'bash ~/.claude/hooks/set-state.sh tasks .claude/lazymode/abc 2>&1 | tail -3' \
+    'bash "$HOME/.claude/hooks/set-state.sh" gate-pass "$S" > /tmp/out.txt 2>&1; echo rc=$?'
+}
