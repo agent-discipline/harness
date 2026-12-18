@@ -3,7 +3,7 @@
 #   세션 사이드카(<sid>.events)에 `시각|태그|요지` 로 기록한다.
 # 계약(hook-detection-layer spec): **어떤 입력·어떤 실패에서도 exit 0** — 관측이 작업을 차단하지
 #   않는다. 특히 SubagentStop 의 비-0 종료는 "워커 강제 계속"이라는 실제 차단력이 있다.
-#   상태파일(<sid>, SCHEMA=4)·<sid>.prompt 에는 어떤 쓰기도 하지 않는다.
+#   상태파일(<sid>, SCHEMA=5)·<sid>.prompt 에는 어떤 쓰기도 하지 않는다.
 # 형식: `<epoch>|IL|<file> reason=<r> type=<t>[ parent=<p>]` / `<epoch>|CC|<source> <file>` /
 #   `<epoch>|SAS|<agent_type> id=<id> msg[<len>]=<발췌120>` — 값 내 개행·탭·`|` 는 공백 치환.
 # 동시성: <sidecar>.lock flock(-w 1, 실패=이벤트 드롭) — 동시 발화 append 경합으로 행 손상 실측

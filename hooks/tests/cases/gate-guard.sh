@@ -1072,3 +1072,76 @@ test_gt_99() { # [U10 · A7 대조군] 진짜 set-state 실행(상태 파일 인
     if printf '%s' "$HOOK_STDERR" | grep -q '훅 소유'; then _gt_bdbg "$c"; fail "a7-legit-no-msg-$i"; fi
   done
 }
+
+# ═══ U14 · 워커 쓰기 알림 · 1단계 워커 판정 (설계 4.4 "Edit/Write L1 분기" · 6 (c) · 7.4) ═══════════════════════════════
+#   워커 = 입력에 비지 않은 agent_id. 알림 = PreToolUse · 워커 · 판정 통과(auto · lazy Pre) · 보관 줄 ≥ 1 일 때 stdout 에
+#   additionalContext JSON 하나("[작업] 이 쓰기는 지금 작업 <짧은 이름>의 합의로 판정됐다 …"). 막지 않는다(exit 0 그대로).
+_gt_wj() { # <event> [agent_id — 비우면 메인] — L1 쓰기(src/a.c) 입력
+  jq -cn --arg e "$1" --arg c "$REPO" --arg s "$SID" --arg f "$REPO/src/a.c" --arg ag "${2:-}" \
+    '{hook_event_name:$e, tool_name:"Write", tool_input:{file_path:$f, content:"x"}, cwd:$c, session_id:$s}
+     + (if $ag == "" then {} else {agent_id:$ag, agent_type:"general-purpose"} end)'
+}
+_gt_wrun() { mkdir -p "$REPO/src"; _gt_brun "$(_gt_wj "$@")"; }   # → HOOK_EXIT · HOOK_STDOUT · HOOK_STDERR
+_gt_wdir() { local d="$REPO/docs/plans/2026-12-18/$1"; mkdir -p "$d"; printf 'l\n' > "$d/log.md"; (cd "$d" && pwd -P); }
+_gt_wdbg() { echo "  [dbg] exit=$HOOK_EXIT stdout=$(printf '%s' "$HOOK_STDOUT" | head -c 300) stderr=$(printf '%s' "$HOOK_STDERR" | head -c 200)"; }
+_gt_expect_task_notice() { # <짧은 이름> <assert-id> — exit 0 · stdout 이 JSON 하나 · PreToolUse · additionalContext 가 [작업] 으로 시작하고 그 이름을 담음
+  [ "$HOOK_EXIT" = "0" ] || { _gt_wdbg; fail "$2-exit0"; }
+  printf '%s' "$HOOK_STDOUT" | jq -se --arg n "$1" 'length == 1
+      and .[0].hookSpecificOutput.hookEventName == "PreToolUse"
+      and (.[0].hookSpecificOutput.additionalContext | type == "string" and startswith("[작업]") and contains($n))
+      and (.[0].hookSpecificOutput | has("permissionDecision") | not)' >/dev/null 2>&1 \
+    || { _gt_wdbg; fail "$2-notice"; }
+}
+_gt_expect_no_task_notice() { # <assert-id> — stdout 에 [작업] 알림이 없다
+  if printf '%s' "$HOOK_STDOUT" | grep -qF '[작업]'; then _gt_wdbg; fail "$1"; fi
+}
+
+test_gt_100() { # [U14 · 4.4 · 7.4] auto · 보관 줄 하나 · 워커 L1 Pre 통과 → stdout JSON additionalContext "[작업] … 2026-12-18/a" (exit 0) / 보관 줄 없으면 stdout 비어 있음(대조군)
+  local a b; a=$(_gt_wdir a); b=$(_gt_wdir b)
+  write_state auto 0 0 1; printf 'TASK_PATH=%s\n' "$a" >> "$STATE"
+  _gt_wrun PreToolUse w1
+  [ "$HOOK_EXIT" = "0" ] || { _gt_wdbg; fail wtn-noparked-exit0; }
+  [ -z "$HOOK_STDOUT" ] || { _gt_wdbg; fail wtn-noparked-stdout-empty; }
+  write_parked 0 UNSET 0 "$b"
+  _gt_wrun PreToolUse w1
+  _gt_expect_task_notice '2026-12-18/a' wtn-auto
+}
+
+test_gt_101() { # [U14 · 4.4] lazy(PENDING=0) · 보관 줄 하나 · 워커 Pre 통과 → 알림 / 워커 Post(게이트 세우기)는 알림 없음 / 워커 Pre 가 막히면(PENDING=1) 알림 없음
+  local a b; a=$(_gt_wdir a); b=$(_gt_wdir b)
+  write_state lazy 0 0 1; printf 'TASK_PATH=%s\n' "$a" >> "$STATE"; write_parked 1 auto 0 "$b"
+  _gt_wrun PreToolUse w1
+  _gt_expect_task_notice '2026-12-18/a' wtn-lazy-pre
+  _gt_wrun PostToolUse w1
+  [ "$HOOK_EXIT" = "0" ] || { _gt_wdbg; fail wtn-lazy-post-exit0; }
+  _gt_expect_no_task_notice wtn-lazy-post-no-notice
+  assert_state PENDING_GATE 1 wtn-lazy-post-pending-set
+  _gt_wrun PreToolUse w1
+  [ "$HOOK_EXIT" = "2" ] || { _gt_wdbg; fail wtn-lazy-blocked-exit2; }
+  _gt_expect_no_task_notice wtn-lazy-blocked-no-notice
+}
+
+test_gt_102() { # [U14 · 4.4 짝] 같은 상태(auto · 보관 줄 하나)에서 메인의 L1 Pre 에는 [작업] 알림이 없다 · 지금 작업이 SPEC=0 이면 워커 쓰기는 막히고 알림 없음
+  local a b; a=$(_gt_wdir a); b=$(_gt_wdir b)
+  write_state auto 0 0 1; printf 'TASK_PATH=%s\n' "$a" >> "$STATE"; write_parked 1 auto 0 "$b"
+  _gt_wrun PreToolUse
+  [ "$HOOK_EXIT" = "0" ] || { _gt_wdbg; fail wtn-main-exit0; }
+  _gt_expect_no_task_notice wtn-main-no-notice
+  write_state UNSET 0 0 0; printf 'TASK_PATH=%s\n' "$a" >> "$STATE"; write_parked 1 auto 0 "$b"
+  _gt_wrun PreToolUse w1
+  [ "$HOOK_EXIT" = "2" ] || { _gt_wdbg; fail wtn-spec0-exit2; }
+  _gt_expect_no_task_notice wtn-spec0-no-notice
+}
+
+test_gt_103() { # [U5 · 7.4 · 6 (c)] 1단계 워커 판정 = 메인의 지금 작업: a 합의(auto) → 워커 L1 Pre exit 0 → 메인이 b 를 Write 로 등록(UNSET) → 같은 워커 L1 Pre exit 2(SPEC=0)
+  local a b; a=$(_gt_wdir a); b=$(_gt_wdir b)
+  write_state auto 0 0 1; printf 'TASK_PATH=%s\n' "$a" >> "$STATE"
+  _gt_wrun PreToolUse w1
+  [ "$HOOK_EXIT" = "0" ] || { _gt_wdbg; fail w1-agreed-pass; }
+  run_hook task-mode-guard.sh "$(json_file PostToolUse Write "$b/log.md")"
+  assert_state TASK_PATH "$b" w1-b-registered
+  _gt_wrun PreToolUse w1
+  [ "$HOOK_EXIT" = "2" ] || { _gt_wdbg; fail w1-after-register-blocked; }
+  printf '%s' "$HOOK_STDERR" | grep -qF 'SPEC=0' || { _gt_wdbg; fail w1-after-register-spec0-msg; }
+  grep -qxF "PARKED=1 auto 0 $a" "$STATE" || fail w1-a-parked     # U5: a 의 합의는 보관(돌아가면 a 워커가 이어 쓴다 — 6 (c) (i))
+}

@@ -211,6 +211,14 @@ rg_same_as_legacy() { # <hook 파일 이름> <시나리오 이름>
   rg_run "$HOOKS_DIR/$hook" "$RG_JSON" "new-$name"
   if [ -f "$STATE" ]; then cp "$STATE" "$capture/new-$name.state"; else : > "$capture/new-$name.state"; fi
   printf '%s\n' "$HOOK_EXIT" > "$capture/new-$name.exit"
+  # U12(설계 7.8 · 4.6): RG_STRIP_TASK_LINE=1 이면 새 훅 stdout 에서 `[작업] ` 줄을 떼어 RG_TASK_LINES 에 두고 나머지를 견준다
+  #   (재주입에 더해진 작업 줄은 종전에 없던 것 — 호출부가 그 줄을 따로 본다).
+  RG_TASK_LINES=""
+  if [ "${RG_STRIP_TASK_LINE:-0}" = 1 ]; then
+    RG_TASK_LINES=$(grep '^\[작업\] ' "$capture/new-$name.out" || true)
+    grep -v '^\[작업\] ' "$capture/new-$name.out" > "$capture/new-$name.out.rest" || true
+    mv -f "$capture/new-$name.out.rest" "$capture/new-$name.out"
+  fi
   local part
   for part in exit out err state; do
     cmp -s "$capture/legacy-$name.$part" "$capture/new-$name.$part" || {
@@ -751,11 +759,18 @@ test_rg_c10_standing_instructions_stay_last() { # [C] 요구 대조 줄이 있�
   [ "$(printf '%s\n' "$HOOK_STDOUT" | tail -1)" = '[고정 지시] 응답은 한국어로' ] || { rg_dbg; fail c10-standing-last; }
 }
 
-test_rg_c11_no_findings_output_same_as_legacy() { # [C] 위반 · 열린 빈 칸 · 판정 불가가 다 없으면 종전과 바이트까지 같다(고정 지시 포함 · 긴급 · lazy · UNSET)
-  local name
+test_rg_c11_no_findings_output_same_as_legacy() { # [C · U12 7.8] 위반 · 열린 빈 칸 · 판정 불가가 다 없으면 [작업] 줄을 뺀 나머지가 종전과 바이트까지 같다(고정 지시 포함 · 긴급 · lazy · UNSET) — [작업] 줄은 TASK_PATH 가 있을 때 정확히 하나
+  local name want
   for name in prompt-no-taskpath prompt-no-marker prompt-filled prompt-template prompt-gone-folder \
               prompt-debt-filled prompt-unset-no-marker; do
-    rg_same_as_legacy reinject-mode.sh "$name"
+    RG_STRIP_TASK_LINE=1 rg_same_as_legacy reinject-mode.sh "$name"
+    case "$name" in
+      prompt-no-taskpath) [ -z "$RG_TASK_LINES" ] || { echo "  [dbg] $name task=$RG_TASK_LINES"; fail "c11-$name-no-task-line"; } ;;
+      *)
+        case "$name" in prompt-filled) want='lazy·게이트 대기' ;; prompt-unset-no-marker) want='미합의' ;; *) want='auto' ;; esac
+        [ "$(printf '%s\n' "$RG_TASK_LINES" | grep -c . || true)" = 1 ] || { echo "  [dbg] $name task=$RG_TASK_LINES"; fail "c11-$name-one-task-line"; }
+        case "$RG_TASK_LINES" in "[작업] 지금: 2026-11-27/f1($want)"*) ;; *) echo "  [dbg] $name task=$RG_TASK_LINES"; fail "c11-$name-task-line-content" ;; esac ;;
+    esac
   done
 }
 

@@ -1248,3 +1248,24 @@ test_wn_24() { # [U3 · 명세 보장 범위: 파이프로의 출력은 전부 �
   local bytes; bytes=$(wc -c < "$WN_LAST_STDOUT_FILE")
   [ "$bytes" -lt 4096 ] || { echo "  [dbg] 알림 stdout 바이트=$bytes"; fail wn24-shorter-than-pipe-buf; }
 }
+
+# ══ 작업마다 게이트 상태 — 구현 주체 알림이 지금 작업을 본다 (설계 docs/plans/2026-12-18/record-keeping/design.md 7.7 · R4) ══
+
+test_wn_tk_01() { # [U15 · R4 · 7.7 워커 알림] a 에서 알림 1회 → b 등록·합의 뒤 b 에서 1회 → task-switch a 로 돌아가면 다시 안 뜬다(TASK_PATH 마다 한 번)
+  local a b
+  a=$(wn_task_dir tk-a); b=$(wn_task_dir tk-b)
+  wn_state UNSET 0 0 0 -
+  run_hook task-mode-guard.sh "$(json_file PostToolUse Write "$a/log.md")"
+  set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" spec-approved "$STATE" >/dev/null 2>&1; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" mode auto "$STATE" >/dev/null 2>&1; set -e
+  wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wntk-a-first
+  wn_gate PreToolUse Edit "$REPO/src/a.c";  wn_assert_quiet 0 wntk-a-second
+  run_hook task-mode-guard.sh "$(json_file PostToolUse Write "$b/log.md")"
+  set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" spec-approved "$STATE" >/dev/null 2>&1; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" mode auto "$STATE" >/dev/null 2>&1; set -e
+  assert_state TASK_PATH "$b" wntk-b-current
+  wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wntk-b-first
+  set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" task-switch "$a" "$STATE" >/dev/null 2>&1; HOOK_EXIT=$?; set -e
+  assert_exit 0 wntk-switch-a-exit
+  assert_state TASK_PATH "$a" wntk-a-current-again
+  assert_state SPEC 1 wntk-a-agreement-kept
+  wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_quiet 0 wntk-a-back-no-renotice
+}

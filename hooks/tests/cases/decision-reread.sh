@@ -1015,7 +1015,7 @@ test_dr_ri_01() { # [v4.5] reinject: 미독 → 종전 출력 뒤에 미독 줄 
   assert_file_contains "$SANDBOX/new" "$LOGF" ri01-log-path
 }
 
-test_dr_ri_02() { # [v4.5] reinject: 일부 읽음 → 읽은 경로는 빠짐 / 전부 읽음 → 미독 줄 사라지고 종전 출력과 바이트 동일
+test_dr_ri_02() { # [v4.5 · U12 7.8] reinject: 일부 읽음 → 읽은 경로는 빠짐 / 전부 읽음 → 미독 줄 사라지고 [작업] 줄을 뺀 나머지가 종전 출력과 바이트 동일
   dr_legacy_init
   dr_setup_task; dr_compact_at $(( $(dr_now) - 100 ))
   dr_read_hook "$SPECF"
@@ -1027,7 +1027,11 @@ test_dr_ri_02() { # [v4.5] reinject: 일부 읽음 → 읽은 경로는 빠짐 /
   dr_raw "$LEG/reinject-mode.sh" "$(json_prompt '계속')" "$SANDBOX/old"
   dr_raw "$HOOKS_DIR/reinject-mode.sh" "$(json_prompt '계속')" "$SANDBOX/new"
   assert_file_not_contains "$SANDBOX/new" '압축 뒤 작업 기록 미독' ri02-line-gone
-  cmp -s "$SANDBOX/old" "$SANDBOX/new" || fail ri02-identical-after-release
+  # U12(설계 7.8 · 4.6): TASK_PATH 가 있으면 재주입에 `[작업]` 한 줄이 더해진다 — 그 줄을 뺀 나머지가 종전과 바이트 동일, 그 줄은 따로 본다
+  [ "$(grep -c '^\[작업\] ' "$SANDBOX/new" || true)" = "1" ] || fail ri02-one-task-line
+  grep -q '^\[작업\] 지금: 2026-11-19/t1(auto)' "$SANDBOX/new" || fail ri02-task-line-content
+  grep -v '^\[작업\] ' "$SANDBOX/new" > "$SANDBOX/new.rest" || true
+  cmp -s "$SANDBOX/old" "$SANDBOX/new.rest" || fail ri02-identical-after-release
 }
 
 test_dr_ri_03() { # [v4.5] reinject: TASK_PATH 없음 또는 .compact 없음 → 미독 줄 없음
@@ -2041,4 +2045,62 @@ test_dr_li_08() { # [v4.6 I5] startup 밖(resume·clear·compact·fork)에서는
   write_state auto; PATH="$FAKE_BIN:$PATH" dr_raw "$HOOKS_DIR/session-mode-guard.sh" "$(dr_ss startup)" "$SANDBOX/st"
   [ -s "$SANDBOX/git-status-calls" ] || fail li08-control-git-status
   grep -qxF -- "$(dr_li_line "$d")" "$SANDBOX/st" || fail li08-control-notified
+}
+
+# ══ 작업마다 게이트 상태 — R4 판정이 지금 작업을 본다 (설계 docs/plans/2026-12-18/record-keeping/design.md 7.7 · 6 (h) · 명세 5절) ══
+#   장면: task-mode-guard PostToolUse Write(등록) → set-state(합의 · task-switch) → capture-decision / reread-track / gate-guard.
+dr_setstate() { # <set-state 인자...> → HOOK_EXIT · HOOK_STDERR(stdout+stderr)
+  set +e; HOOK_STDERR=$(env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" "$@" 2>&1); HOOK_EXIT=$?; set -e
+}
+dr_tk_dir() { # <이름> → stdout: canonical 작업 폴더(spec · log · decisions 제목 줄을 만든다)
+  local d="$REPO/docs/plans/2026-12-18/$1"
+  mkdir -p "$d"; printf 'spec body\n' > "$d/requirement-spec.md"; printf 'log body\n' > "$d/log.md"
+  (cd "$d" && pwd -P)
+}
+dr_tk_register() { run_hook task-mode-guard.sh "$(json_file PostToolUse Write "$1/log.md")"; }   # <폴더>
+dr_tk_agree() { # <assert-prefix> — 지금 작업에 spec-approved → mode auto
+  dr_setstate spec-approved "$STATE"; assert_exit 0 "$1-spec-approved"
+  dr_setstate mode auto "$STATE"; assert_exit 0 "$1-mode"
+}
+
+test_dr_tk_01() { # [U15 · R4 · 7.7 decisions] a · b 등록(지금 b) → 질문 기록은 b/decisions.md → task-switch a → 다음 질문 기록은 a/decisions.md 에만(b 에 없음)
+  local a b
+  write_state UNSET 0 0 0
+  a=$(dr_tk_dir a); b=$(dr_tk_dir b)
+  dr_tk_register "$a"; dr_tk_register "$b"
+  assert_state TASK_PATH "$b" tk01-b-current
+  run_hook capture-decision.sh "$(dr_ask1 toolu_tk01a '첫 질문?' '첫' 'A안')"
+  assert_exit 0 tk01-first-capture-exit
+  [ "$(dr_heading_count "$b/decisions.md" toolu_tk01a)" = "1" ] || fail tk01-first-in-b   # 대조군: 지금 작업(b)으로 간다
+  [ ! -e "$a/decisions.md" ] || fail tk01-first-not-in-a
+  dr_setstate task-switch "$a" "$STATE"
+  assert_exit 0 tk01-switch-exit
+  assert_state TASK_PATH "$a" tk01-a-current
+  run_hook capture-decision.sh "$(dr_ask1 toolu_tk01b '둘째 질문?' '둘째' 'C안')"
+  assert_exit 0 tk01-second-capture-exit
+  [ "$(dr_heading_count "$a/decisions.md" toolu_tk01b)" = "1" ] || fail tk01-second-in-a
+  [ "$(dr_heading_count "$b/decisions.md" toolu_tk01b)" = "0" ] || fail tk01-second-not-in-b
+}
+
+test_dr_tk_02() { # [U15 · R4 · 6 (h) · 7.7 재독 · 명세 5 "압축 뒤 재독이 지금 작업을 봄"] 압축 뒤 a 세 파일 Read → L1 통과 → task-switch b(합의됨) → L1 exit 2(b 미독) → b 세 파일 Read → exit 0
+  local a b f
+  write_state UNSET 0 0 0
+  a=$(dr_tk_dir a); b=$(dr_tk_dir b)
+  printf '%s\n' "$DR_TITLE" > "$a/decisions.md"; printf '%s\n' "$DR_TITLE" > "$b/decisions.md"
+  dr_tk_register "$a"; dr_tk_agree tk02-a
+  dr_tk_register "$b"; dr_tk_agree tk02-b
+  dr_setstate task-switch "$a" "$STATE"; assert_exit 0 tk02-switch-a
+  dr_compact_at $(( $(dr_now) - 100 ))
+  dr_l1; assert_exit 2 tk02-a-unread-control
+  for f in requirement-spec.md log.md decisions.md; do dr_read_hook "$a/$f"; done
+  dr_l1; assert_exit 0 tk02-a-read-pass
+  dr_setstate task-switch "$b" "$STATE"
+  assert_exit 0 tk02-switch-b-exit
+  assert_state SPEC 1 tk02-b-agreement-kept
+  dr_l1
+  assert_exit 2 tk02-b-unread-blocked
+  assert_stderr_match "$b/log.md" tk02-b-unread-path
+  assert_stderr_no_match "$a/log.md" tk02-a-not-listed
+  for f in requirement-spec.md log.md decisions.md; do dr_read_hook "$b/$f"; done
+  dr_l1; assert_exit 0 tk02-b-read-pass
 }

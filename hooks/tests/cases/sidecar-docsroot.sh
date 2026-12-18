@@ -185,6 +185,9 @@ test_sd_15() { # [GREEN 회귀 · A9] HOME 자체가 repo 루트여도 $HOME/.cl
 
 test_sd_16() { # [RED@base · A10] set-state 를 하위 cwd 에서 상대경로 인자로 실행 → 루트 상태파일이 갱신(SPEC=1)
   write_state auto 0 0 0
+  # U11(설계 docs/plans/2026-12-18/record-keeping/design.md 3.6): spec-approved 는 지금 작업(TASK_PATH)이 있어야 기록한다
+  mkdir -p "$REPO/docs/plans/2026-12-18/sd16"; printf 'l\n' > "$REPO/docs/plans/2026-12-18/sd16/log.md"
+  echo "TASK_PATH=$(cd "$REPO/docs/plans/2026-12-18/sd16" && pwd -P)" >> "$STATE"
   mkdir -p "$REPO/sub/deep"
   _sd_set_state_spec_approved "$REPO/sub/deep"
   assert_exit 0 sd16-set-state-exit

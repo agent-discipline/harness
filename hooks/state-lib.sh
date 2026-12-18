@@ -372,8 +372,9 @@ state_canon_dir() { # <dir> <base> → stdout canonical 경로
 
 # 작업 상태 다시 쓰기의 공통 뼈대(state_task_* 쓰기 함수 — 내부용): 디렉토리 보장 → 잠금 → 1행이 정확히 SCHEMA=5 인지 →
 #   awk 프로그램으로 새 파일(임시) → mv. awk 는 바이트로(LC_ALL=C) 돌고 폴더는 ENVIRON["_ST_F"] 로 받는다(-v 는 역슬래시를 해석한다).
-#   rc: 0 바꿈 · 10/11 awk 가 낸 무변경(임시 파일만 지움) · 6 SCHEMA≠5(파일 없음 포함 — 쓰지 않는다, 옛 꼴의 합의를 새 꼴로
-#   옮기지 않게: 설계 A6) · 1 디렉토리·잠금·임시 파일·awk·mv 실패. 상태 파일은 0 일 때만 바뀐다.
+#   rc: 0 바꿈 · 10/11 awk 가 낸 무변경(임시 파일만 지움) · 2/3 awk 가 12/13 으로 낸 무변경(awk 자신의 오류 rc 2 와 섞이지 않게
+#   12·13 으로 받아 옮긴다) · 6 SCHEMA≠5(파일 없음 포함 — 쓰지 않는다, 옛 꼴의 합의를 새 꼴로 옮기지 않게: 설계 A6)
+#   · 1 디렉토리·잠금·임시 파일·awk·mv 실패. 상태 파일은 0 일 때만 바뀐다.
 _state_task_rewrite() { # <state> <awk 프로그램> [폴더]
   local p="$1" prog="$2" folder="${3:-}" dir lock _ed_rc
   dir=$(dirname -- "$p"); lock="$p.lock"
@@ -393,6 +394,7 @@ _state_task_rewrite() { # <state> <awk 프로그램> [폴더]
     case "$arc" in
       0) mv -f "$tmp" "$p" 2>/dev/null || { rm -f "$tmp"; exit 1; } ;;
       10|11) rm -f "$tmp"; exit "$arc" ;;
+      12|13) rm -f "$tmp"; exit $((arc - 10)) ;;
       *) rm -f "$tmp"; exit 1 ;;
     esac
   )
@@ -429,6 +431,64 @@ state_task_register() { # <state> <folder> → rc 0/10/11/4/6/1
     }' "$folder"
 }
 
+# 등록된 작업으로 돌아가기 — 대상의 보관 줄을 맨 위로 올리고 지금 작업은 값 그대로 보관 줄로(register 와 같은 조건).
+#   rc 0 바꿈 · 10 이미 지금 작업 · 3 지금 작업의 PENDING_GATE=1(이해 게이트 대기 — 등록 안 된 대상이어도) · 2 등록 안 됨
+#   · 6 SCHEMA≠5 · 1 잠금·쓰기 실패. 판정 차례 = SCHEMA → 10 → 3 → 2(set-state 의 등록 분기는 rc 2 에서만 가므로 게이트 대기 중엔
+#   등록도 하지 않는다). **대상의 세 값은 그 보관 줄에서만 온다** — 인자로 값을 받지 않는다(합의를 만들지 않는다).
+#   경로 칸은 바이트 그대로(read 로 가르지 않는다).
+state_task_switch() { # <state> <folder> → rc 0/10/3/2/6/1
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"] }
+    /^SCHEMA=/ { next }
+    /^TASK_PATH=/    { if (!tps) { tp = substr($0, 11); tps = 1 }; next }
+    /^MODE=/         { if (!ms) { m = substr($0, 6); ms = 1 }; next }
+    /^SPEC=/         { if (!ss) { s = substr($0, 6); ss = 1 }; next }
+    /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 }; next }
+    /^PARKED=/ { path = $0
+                 if (!found && sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) {
+                   found = 1; ts = substr($0, 8, 1); r = substr($0, 10); i = index(r, " ")
+                   tm = substr(r, 1, i - 1); tpg = substr(r, i + 1, 1); next } }
+    { keep[++k] = $0 }
+    END {
+      if (tps && tp == f) exit 10
+      if (pg == "1") exit 13
+      if (!found) exit 12
+      print schema
+      for (i = 1; i <= k; i++) print keep[i]
+      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
+        print "PARKED=" s " " m " " pg " " tp
+      print "MODE=" tm; print "SPEC=" ts; print "PENDING_GATE=" tpg; print "TASK_PATH=" f
+    }' "${2:-}"
+}
+
+# 끝난 작업 지우기 — 보관된 작업이면 그 보관 줄만 지우고(나머지 줄 차례 그대로), 지금 작업이면 TASK_PATH 줄을 지우고
+#   MODE·SPEC·PENDING_GATE = UNSET/0/0(지금 작업 없음 — L1 막힘). DEBT·다른 보관 줄·모르는 키는 그대로. 폴더·문서는 건드리지 않는다.
+#   rc 0 지움 · 2 등록 안 됨 · 3 대상의 PENDING_GATE=1(설명하지 않은 diff 를 둔 채 합의를 지우지 않는다) · 6 SCHEMA≠5 · 1 실패.
+state_task_close() { # <state> <folder> → rc 0/2/3/6/1
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"] }
+    /^SCHEMA=/ { next }
+    { line[++k] = $0 }
+    /^TASK_PATH=/    { if (!tps) { tp = substr($0, 11); tps = 1 } }
+    /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 } }
+    /^PARKED=/ { path = $0
+                 if (!hit && sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) {
+                   hit = k; r = substr($0, 10); hpg = substr(r, index(r, " ") + 1, 1) } }
+    END {
+      if (tps && tp == f) {
+        if (pg == "1") exit 13
+        print schema
+        for (i = 1; i <= k; i++) if (line[i] !~ /^(TASK_PATH|MODE|SPEC|PENDING_GATE)=/) print line[i]
+        print "MODE=UNSET"; print "SPEC=0"; print "PENDING_GATE=0"
+        exit 0
+      }
+      if (!hit) exit 12
+      if (hpg == "1") exit 13
+      print schema
+      for (i = 1; i <= k; i++) if (i != hit) print line[i]
+    }' "${2:-}"
+}
+
 # source=clear 리셋 — 지금 작업 MODE·SPEC·PENDING_GATE = UNSET/0/0, PARKED 줄 전부 삭제, DEBT·TASK_PATH·모르는 키 유지. 한 잠금 1회.
 #   rc 0 · 6 SCHEMA≠5(쓰지 않음) · 1 잠금·쓰기 실패.
 state_task_reset_all() { # <state> → rc 0/6/1
@@ -436,6 +496,34 @@ state_task_reset_all() { # <state> → rc 0/6/1
     /^(SCHEMA|MODE|SPEC|PENDING_GATE|PARKED)=/ { next }
     { keep[++k] = $0 }
     END { print schema; for (i = 1; i <= k; i++) print keep[i]; print "MODE=UNSET"; print "SPEC=0"; print "PENDING_GATE=0" }'
+}
+
+# 보관한 작업 목록 — stdout 줄마다 `<SPEC> <MODE> <PENDING> <경로>`(보관 줄만, 파일 차례, 경로 바이트 그대로). 잠금 없이 읽는다
+#   (state_get 과 같은 규약 — 쓰기가 원자 mv 라 반쯤 쓴 파일은 보이지 않는다). 호출부는 state_ensure_valid 뒤에 부른다.
+state_task_list() { # <state>
+  LC_ALL=C awk '/^PARKED=/ { print substr($0, 8) }' "${1:-}" 2>/dev/null
+}
+
+# 표시용 짧은 이름 — …/docs/plans/YYYY-MM-DD/<이름> 이면 `YYYY-MM-DD/<이름>`, 아니면 basename. 명령 인자로는 받지 않는다(전체 경로만).
+state_task_label() { # <경로>
+  local p="${1:-}" name parent date
+  name="${p##*/}"; parent="${p%/*}"; date="${parent##*/}"
+  case "${parent%/*}" in
+    */docs/plans)
+      case "$date" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) printf '%s/%s' "$date" "$name"; return 0 ;;
+      esac ;;
+  esac
+  printf '%s' "$name"
+}
+
+# 작업 상태 꼬리표(재주입 [작업] 줄 · set-state tasks 공통) — SPEC=0 미합의 · SPEC=1·UNSET 모드 미선택 · lazy·PENDING=1 lazy·게이트 대기
+#   · 그 밖은 MODE 그대로(auto 는 PENDING 과 무관하게 auto).
+state_task_tag() { # <SPEC> <MODE> <PENDING>
+  if [ "${1:-}" != "1" ]; then printf '미합의'
+  elif [ "${2:-}" = "UNSET" ] || [ -z "${2:-}" ]; then printf '모드 미선택'
+  elif [ "$2" = "lazy" ] && [ "${3:-}" = "1" ]; then printf 'lazy·게이트 대기'
+  else printf '%s' "$2"; fi
 }
 
 # ── v4.5 압축 뒤 재독 · 고정 지시 (decision-archive-compact-reread §10) ─────────────────

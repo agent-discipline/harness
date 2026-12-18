@@ -24,6 +24,8 @@
 #   - 압축 뒤 미독(v4.5): 위 판정을 모두 통과한 PreToolUse L1 쓰기(메인만)를 작업 기록 Read 전까지 차단(reread_gate).
 #   - 요구 대조(v4.10): SPEC/MODE 를 통과한 PreToolUse L1 쓰기(메인·워커)를, 읽는 log 의 요구 대조 표에 닫음 빈 칸이나
 #     판정 불가가 있으면 차단(req_check_gate — DEBT=1 이면 알림만). 표지 없는 log 는 대상 아님.
+#   - 워커 쓰기 알림: 판정을 통과한 워커 PreToolUse L1 쓰기에, 보관한 작업이 있으면 "지금 작업 <이름>의 합의로 판정됐다" 를
+#     additionalContext 로(worker_task_notice — 막지 않음). 판정은 메인과 같은 맨 위 키다(워커를 작업에 묶는 것은 2단계).
 #   - 상태파일(.claude/lazymode/*) Edit/Write/MultiEdit → classify 이전에 **하드 거부(exit 2, MODE 무관)**:
 #       상태는 훅(state-lib)이 flock 원자쓰기로 소유 — Claude가 SPEC/MODE/DEBT 를 직접 써서 게이트를
 #       우회하는 것을 차단. Bash 경로는 훅 bash 쓰기와 구분 불가라 소프트 리마인더만(§0.6 FP).
@@ -501,6 +503,7 @@ req_check_gate() {
       '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$context}}' 2>/dev/null) && [ -n "$context" ] \
       || { echo "[gate-guard] 경고: 요구 대조 알림 JSON 생성 실패 — 알림 생략(긴급 — 통과)." >&2; return 0; }
     printf '%s\n' "$context"
+    RQ_NOTICED=1   # stdout 에 JSON 을 냈다 — worker_task_notice 가 두 번째 덩어리를 내지 않게
     return 0
   fi
   {
@@ -621,6 +624,25 @@ worker_notice() {
   return 0
 }
 
+# 워커 쓰기 알림(작업마다 게이트 상태 1단계 — 설계 4.4 "Edit/Write L1 분기" · 6 (c)): 워커의 L1 쓰기는 메인의 **지금 작업** 합의로
+#   판정된다. 보관한 작업이 하나 이상이면 워커가 다른 작업의 일을 하고 있을 수 있어, 판정을 통과한 워커 PreToolUse 에 한해
+#   stdout 에 additionalContext JSON 하나를 낸다. **막지 않는다** — 부르는 자리는 auto 통과 · lazy Pre 통과 뒤. 메인은 대상 아님.
+#   요구 대조가 긴급(DEBT=1) 알림 JSON 을 이미 냈으면(RQ_NOTICED) 내지 않는다 — stdout 에 JSON 두 덩어리를 두지 않게.
+#   실패(jq 등)는 조용히 통과(worker_notice 와 같은 실패 정책 — 알림은 안내일 뿐).
+RQ_NOTICED=0
+worker_task_notice() {
+  local parked_n ctx tp
+  [ "$EVENT" = "PreToolUse" ] || return 0
+  [ "$RQ_NOTICED" = 0 ] || return 0
+  [ -n "$(echo "$HOOK_INPUT" | jq -r '.agent_id // empty' 2>/dev/null || true)" ] || return 0
+  parked_n=$(grep -c '^PARKED=' "$STATE" 2>/dev/null || true)
+  [ "${parked_n:-0}" -ge 1 ] 2>/dev/null || return 0
+  tp=$(state_get "$STATE" TASK_PATH)
+  ctx=$(jq -cn --arg c "[작업] 이 쓰기는 지금 작업 \`$(if [ -n "$tp" ]; then state_task_label "$tp"; else printf '없음'; fi)\`의 합의로 판정됐다(다른 작업 ${parked_n}개 보관 중). 네가 맡은 작업이 이것이 아니면 쓰지 말고 메인에게 보고한다." \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$c}}' 2>/dev/null) && [ -n "$ctx" ] || return 0
+  printf '%s\n' "$ctx" 2>/dev/null || true
+}
+
 # 1) 명세 미합의(SPEC≠1) → L1 차단. 인터뷰→명세서 합의가 유일한 진입 게이트(core v4 §1).
 if [ "$SPEC" != "1" ]; then
   if [ "$EVENT" = "PreToolUse" ]; then
@@ -656,6 +678,7 @@ if [ "$MODE" = "auto" ]; then
   req_check_gate
   reread_gate
   worker_notice || true   # 차단 판정이 모두 끝난 뒤(통과 확정)에만 — 알림은 판정을 바꾸지 않는다
+  worker_task_notice || true   # 워커 쪽 짝(worker_notice 는 워커에서 곧장 돌아오므로 stdout 이 겹치지 않는다)
   exit 0
 fi
 
@@ -673,6 +696,7 @@ if [ "$MODE" = "lazy" ]; then
       exit 2
     fi
     reread_gate
+    worker_task_notice || true
     exit 0
   fi
 fi

@@ -651,3 +651,239 @@ test_ss_52() { # [U13 · 3.7 · 7.7 clear] 보관 줄 둘 + DEBT=1 + reset-pendi
   [ "$(_ss_parked_n)" = "0" ] || fail clear-parked-all-gone       # 고장 내기: state_set 리셋으로 되돌리면 보관 줄이 남는다
   [ ! -e "$STATE.reset-pending" ] || fail clear-parked-marker-cleared
 }
+
+# ── U7 · 설계 2.4 — state_task_switch <state> <folder>
+#   rc 0 바꿈 · 10 이미 지금 작업 · 2 등록 안 됨 · 3 지금 작업의 PENDING_GATE=1 · 6 SCHEMA≠5(파일 없음 포함) · 1 잠금·쓰기 실패.
+#   판정 차례 = SCHEMA → TASK_PATH 같음(10) → PENDING(3) → 보관 줄 없음(2). 대상의 값은 그 보관 줄에서만 온다(R5).
+#   바탕(_ss_reg_base): auto · SPEC=1 · PENDING=0 · DEBT=1 · TASK_PATH=a · PARKED=1 lazy 1 <c sp> · X_KEEP=1.
+test_ss_53() { # [U7 · 2.4 rc 0] 보관된 c 로 바꾸면 맨 위 = c 보관 줄의 세 값(lazy·SPEC=1·PENDING=1)·TASK_PATH=c, 앞 작업 a 는 값 그대로 보관, c 줄 없어짐, DEBT·모르는 키 유지
+  source_state_lib state_task_switch state_ensure_valid
+  _ss_reg_base
+  local rc=0; state_task_switch "$STATE" "$SS_C" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail sw-rc; }
+  _ss_single_keys sw
+  assert_state TASK_PATH "$SS_C" sw-taskpath
+  assert_state MODE lazy sw-mode-from-parked
+  assert_state SPEC 1 sw-spec-from-parked
+  assert_state PENDING_GATE 1 sw-pending-from-parked
+  assert_state DEBT 1 sw-debt-kept
+  _ss_has_line "PARKED=1 auto 0 $SS_A" sw-prev-parked
+  _ss_no_line "PARKED=1 lazy 1 $SS_C" sw-target-line-gone
+  [ "$(_ss_parked_n)" = "1" ] || fail sw-parked-count
+  _ss_has_line 'X_KEEP=1' sw-unknown-key-kept
+  _ss_no_temp sw-no-temp
+  local vrc=0; state_ensure_valid "$STATE" || vrc=$?
+  [ "$vrc" = "0" ] && [ "${STATE_QUARANTINED:-x}" = "0" ] || { echo "  [dbg] vrc=$vrc q=${STATE_QUARANTINED:-}"; fail sw-result-valid; }
+}
+
+test_ss_54() { # [U7 · 2.4 rc 0 · R5] 미합의 보관 줄(0 UNSET 0)로 바꾸면 맨 위도 SPEC=0·UNSET — 전환이 합의를 만들지 않는다
+  source_state_lib state_task_switch
+  local a b rc; a=$(_ss_task_dir a); b=$(_ss_task_dir b)
+  write_state auto 0 0 1; _ss_tp "$a"; write_parked 0 UNSET 0 "$b"
+  rc=0; state_task_switch "$STATE" "$b" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail sw-unagreed-rc; }
+  assert_state SPEC 0 sw-unagreed-spec0
+  assert_state MODE UNSET sw-unagreed-unset
+  _ss_has_line "PARKED=1 auto 0 $a" sw-unagreed-prev-parked
+}
+
+test_ss_55() { # [U7 · 2.4 rc 10] 대상 = TASK_PATH → rc 10 · 바이트 그대로 — PENDING_GATE=1 이어도 10(판정 차례: 10 이 3 보다 앞)
+  source_state_lib state_task_switch
+  _ss_reg_base; cp "$STATE" "$SANDBOX/before"
+  local rc=0; state_task_switch "$STATE" "$SS_A" || rc=$?
+  [ "$rc" = "10" ] || { echo "  [dbg] rc=$rc"; fail sw-same-rc; }
+  _ss_same_bytes "$SANDBOX/before" sw-same-bytes
+  write_state lazy 1 0 1; _ss_tp "$SS_A"; write_parked 0 UNSET 0 "$SS_B"; cp "$STATE" "$SANDBOX/before2"
+  rc=0; state_task_switch "$STATE" "$SS_A" || rc=$?
+  [ "$rc" = "10" ] || { echo "  [dbg] rc=$rc"; fail sw-same-pending-rc; }
+  _ss_same_bytes "$SANDBOX/before2" sw-same-pending-bytes
+}
+
+test_ss_56() { # [U7 · 2.4 rc 3 · 지적 2] 지금 작업 PENDING_GATE=1 → 등록된 대상도 · 등록 안 된 대상도 rc 3(rc 2 보다 앞) · 바이트 그대로
+  source_state_lib state_task_switch
+  local a b z rc; a=$(_ss_task_dir a); b=$(_ss_task_dir b); z=$(_ss_task_dir z)
+  write_state lazy 1 0 1; _ss_tp "$a"; write_parked 1 auto 0 "$b"; cp "$STATE" "$SANDBOX/before"
+  rc=0; state_task_switch "$STATE" "$b" || rc=$?
+  [ "$rc" = "3" ] || { echo "  [dbg] rc=$rc"; fail sw-pending-registered-rc; }
+  _ss_same_bytes "$SANDBOX/before" sw-pending-registered-bytes
+  rc=0; state_task_switch "$STATE" "$z" || rc=$?
+  [ "$rc" = "3" ] || { echo "  [dbg] rc=$rc"; fail sw-pending-unregistered-rc; }
+  _ss_same_bytes "$SANDBOX/before" sw-pending-unregistered-bytes
+}
+
+test_ss_57() { # [U7 · 2.4 rc 2] 등록 안 된 폴더 → rc 2 · 바이트 그대로(함수는 등록하지 않는다 — 등록 분기는 set-state 몫)
+  source_state_lib state_task_switch
+  _ss_reg_base; cp "$STATE" "$SANDBOX/before"
+  local rc=0; state_task_switch "$STATE" "$SS_B" || rc=$?
+  [ "$rc" = "2" ] || { echo "  [dbg] rc=$rc"; fail sw-unregistered-rc; }
+  _ss_same_bytes "$SANDBOX/before" sw-unregistered-bytes
+}
+
+test_ss_58() { # [U7 · U11 · A6 · 2.3 · 7.2] switch · close: SCHEMA=4(나머지 유효 + 보관 줄) → rc 6 · 바이트 그대로 · 격리 없음 / 파일 없음 → rc 6 · 안 생김 / 잠금 점유 → rc 1 · 바이트 그대로
+  source_state_lib state_task_switch state_task_close
+  local a c rc nf; a=$(_ss_task_dir a); c=$(_ss_task_dir c)
+  printf 'SCHEMA=4\nMODE=auto\nSPEC=1\nPENDING_GATE=0\nDEBT=0\nTASK_PATH=%s\nPARKED=1 lazy 0 %s\n' "$a" "$c" > "$STATE"
+  cp "$STATE" "$SANDBOX/before"
+  rc=0; state_task_switch "$STATE" "$c" || rc=$?
+  [ "$rc" = "6" ] || { echo "  [dbg] rc=$rc"; fail a6-sw-rc; }
+  _ss_same_bytes "$SANDBOX/before" a6-sw-bytes          # 고장 내기: SCHEMA 검사를 지우면 SCHEMA=5 + 맨 위 c + PARKED=1 auto 0 a 가 된다
+  rc=0; state_task_close "$STATE" "$c" || rc=$?
+  [ "$rc" = "6" ] || { echo "  [dbg] rc=$rc"; fail a6-close-parked-rc; }
+  _ss_same_bytes "$SANDBOX/before" a6-close-parked-bytes
+  rc=0; state_task_close "$STATE" "$a" || rc=$?
+  [ "$rc" = "6" ] || { echo "  [dbg] rc=$rc"; fail a6-close-current-rc; }
+  _ss_same_bytes "$SANDBOX/before" a6-close-current-bytes
+  [ "$(_ss_corrupt_n)" = "0" ] || fail a6-sw-close-no-quarantine
+  nf="$STATE_DIR/absent-state"
+  rc=0; state_task_switch "$nf" "$c" || rc=$?
+  [ "$rc" = "6" ] || { echo "  [dbg] rc=$rc"; fail a6-sw-absent-rc; }
+  rc=0; state_task_close "$nf" "$c" || rc=$?
+  [ "$rc" = "6" ] || { echo "  [dbg] rc=$rc"; fail a6-close-absent-rc; }
+  [ ! -e "$nf" ] || fail a6-absent-not-created
+  _ss_reg_base; cp "$STATE" "$SANDBOX/before3"
+  exec 8>>"$STATE.lock"; flock -x 8
+  rc=0; state_task_switch "$STATE" "$SS_C" || rc=$?
+  local rc2=0; state_task_close "$STATE" "$SS_A" || rc2=$?
+  flock -u 8 2>/dev/null || true; exec 8>&-
+  [ "$rc" = "1" ] || { echo "  [dbg] rc=$rc"; fail sw-lock-rc; }
+  [ "$rc2" = "1" ] || { echo "  [dbg] rc=$rc2"; fail close-lock-rc; }
+  _ss_same_bytes "$SANDBOX/before3" sw-close-lock-bytes
+}
+
+test_ss_59() { # [U7 · 2.4 "register 와 같은 조건"] 지금 작업이 없으면(TASK_PATH 줄 없음 · 빈 값) 보관하지 않고 대상만 지금 작업이 된다
+  source_state_lib state_task_switch
+  local a rc; a=$(_ss_task_dir a)
+  write_state UNSET 0 0 0; write_parked 1 auto 0 "$a"
+  rc=0; state_task_switch "$STATE" "$a" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail sw-nocur-rc; }
+  assert_state TASK_PATH "$a" sw-nocur-taskpath
+  assert_state SPEC 1 sw-nocur-spec
+  [ "$(_ss_parked_n)" = "0" ] || fail sw-nocur-nothing-parked
+  write_state UNSET 0 0 0; _ss_tp ''; write_parked 1 auto 0 "$a"
+  rc=0; state_task_switch "$STATE" "$a" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail sw-emptycur-rc; }
+  assert_state TASK_PATH "$a" sw-emptycur-taskpath
+  [ "$(_ss_parked_n)" = "0" ] || fail sw-emptycur-nothing-parked
+  _ss_single_keys sw-emptycur
+}
+
+test_ss_60() { # [U7 · 2.4 구현 주의 — 경로 칸 바이트 보존] 끝 공백 폴더(지금 작업)와 탭 폴더(보관) 사이를 오가도 TASK_PATH·보관 줄의 경로가 바이트 그대로
+  source_state_lib state_task_switch
+  local p t rc; p=$(_ss_task_dir 'p sp '); t=$(_ss_task_dir $'t\tab')
+  write_state auto 0 0 1; _ss_tp "$p"; write_parked 0 UNSET 0 "$t"
+  rc=0; state_task_switch "$STATE" "$t" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail sw-bytes-rc; }
+  _ss_has_line "TASK_PATH=$t" sw-bytes-tab-current
+  _ss_has_line "PARKED=1 auto 0 $p" sw-bytes-trailing-space-parked   # 고장 내기: 경로 칸을 read -r s m p path 로 가르면 끝 공백이 잘린다
+  rc=0; state_task_switch "$STATE" "$p" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail sw-bytes-back-rc; }
+  _ss_has_line "TASK_PATH=$p" sw-bytes-trailing-space-current
+  _ss_has_line "PARKED=0 UNSET 0 $t" sw-bytes-tab-parked
+}
+
+# ── U11 · 설계 2.4 · 3.4 — state_task_close <state> <folder>
+#   rc 0 지움 · 2 등록 안 됨 · 3 대상의 PENDING_GATE=1 · 6 SCHEMA≠5(test_ss_58) · 1 잠금(test_ss_58).
+test_ss_61() { # [U11 · 2.4] 보관된 작업을 지우면 그 PARKED 줄만 없어진다 — 나머지 줄은 그대로
+  source_state_lib state_task_close
+  local a b c rc; a=$(_ss_task_dir a); b=$(_ss_task_dir b); c=$(_ss_task_dir c)
+  write_state auto 0 1 1; _ss_tp "$a"; write_parked 1 lazy 0 "$b"; write_parked 0 UNSET 0 "$c"; echo 'X_KEEP=1' >> "$STATE"
+  grep -vxF "PARKED=1 lazy 0 $b" "$STATE" | LC_ALL=C sort > "$SANDBOX/want"
+  rc=0; state_task_close "$STATE" "$b" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail close-parked-rc; }
+  _ss_no_line "PARKED=1 lazy 0 $b" close-parked-line-gone
+  LC_ALL=C sort "$STATE" | cmp -s - "$SANDBOX/want" || { echo "  [dbg] state=$(tr '\n' '|' < "$STATE")"; fail close-parked-rest-same; }
+  [ "$(head -1 "$STATE")" = "SCHEMA=5" ] || fail close-parked-line1
+}
+
+test_ss_62() { # [U11 · 2.4 · R12] 지금 작업을 지우면 TASK_PATH 줄 없음 · MODE·SPEC·PENDING_GATE = UNSET/0/0 · 보관 줄·DEBT·모르는 키 그대로 · 결과 유효
+  source_state_lib state_task_close state_ensure_valid
+  _ss_reg_base
+  local rc=0; state_task_close "$STATE" "$SS_A" || rc=$?
+  [ "$rc" = "0" ] || { echo "  [dbg] rc=$rc"; fail close-cur-rc; }
+  if grep -q '^TASK_PATH=' "$STATE"; then fail close-cur-taskpath-gone; fi
+  assert_state MODE UNSET close-cur-mode
+  assert_state SPEC 0 close-cur-spec
+  assert_state PENDING_GATE 0 close-cur-pending
+  assert_state DEBT 1 close-cur-debt-kept
+  _ss_has_line "PARKED=1 lazy 1 $SS_C" close-cur-parked-kept
+  _ss_has_line 'X_KEEP=1' close-cur-unknown-key-kept
+  _ss_single_keys close-cur
+  local vrc=0; state_ensure_valid "$STATE" || vrc=$?
+  [ "$vrc" = "0" ] && [ "${STATE_QUARANTINED:-x}" = "0" ] || { echo "  [dbg] vrc=$vrc q=${STATE_QUARANTINED:-}"; fail close-cur-result-valid; }
+}
+
+test_ss_63() { # [U11 · 2.4 rc 2 · rc 3] 등록 안 된 폴더 → rc 2 / 보관된 대상 PENDING_GATE=1 → rc 3 / 지금 작업 PENDING_GATE=1 → rc 3 — 모두 바이트 그대로
+  source_state_lib state_task_close
+  _ss_reg_base; cp "$STATE" "$SANDBOX/before"
+  local rc=0; state_task_close "$STATE" "$SS_B" || rc=$?
+  [ "$rc" = "2" ] || { echo "  [dbg] rc=$rc"; fail close-unregistered-rc; }
+  _ss_same_bytes "$SANDBOX/before" close-unregistered-bytes
+  rc=0; state_task_close "$STATE" "$SS_C" || rc=$?                  # 바탕의 c = PARKED=1 lazy 1
+  [ "$rc" = "3" ] || { echo "  [dbg] rc=$rc"; fail close-parked-pending-rc; }
+  _ss_same_bytes "$SANDBOX/before" close-parked-pending-bytes
+  write_state lazy 1 0 1; _ss_tp "$SS_A"; cp "$STATE" "$SANDBOX/before2"
+  rc=0; state_task_close "$STATE" "$SS_A" || rc=$?
+  [ "$rc" = "3" ] || { echo "  [dbg] rc=$rc"; fail close-current-pending-rc; }
+  _ss_same_bytes "$SANDBOX/before2" close-current-pending-bytes
+}
+
+# ── U12 · 설계 2.4 — state_task_list <state> · state_task_label <경로>
+test_ss_64() { # [U12 · 2.4] list = 보관 줄만, 파일 차례, 줄마다 `<SPEC> <MODE> <PENDING> <경로>`(경로 바이트 그대로) · 잠금 없이 읽음(남이 쥐어도 같은 출력) · 보관 없으면 빈 출력
+  source_state_lib state_task_list
+  local a b c t p; a=$(_ss_task_dir a); c=$(_ss_task_dir 'c sp'); t=$(_ss_task_dir $'t\tab'); p=$(_ss_task_dir 'p sp ')
+  write_state auto 0 0 1; _ss_tp "$a"; write_parked 1 lazy 1 "$c"; write_parked 0 UNSET 0 "$t"; write_parked 1 auto 0 "$p"
+  printf '%s\n' "1 lazy 1 $c" "0 UNSET 0 $t" "1 auto 0 $p" > "$SANDBOX/want"
+  state_task_list "$STATE" > "$SANDBOX/got" 2>/dev/null || true
+  cmp -s "$SANDBOX/want" "$SANDBOX/got" || { echo "  [dbg] got=$(tr '\n\t' '|^' < "$SANDBOX/got") want=$(tr '\n\t' '|^' < "$SANDBOX/want")"; fail list-lines; }
+  exec 8>>"$STATE.lock"; flock -x 8
+  state_task_list "$STATE" > "$SANDBOX/got2" 2>/dev/null || true
+  flock -u 8 2>/dev/null || true; exec 8>&-
+  cmp -s "$SANDBOX/want" "$SANDBOX/got2" || fail list-no-lock
+  write_state auto 0 0 1; _ss_tp "$a"
+  state_task_list "$STATE" > "$SANDBOX/got3" 2>/dev/null || true
+  [ ! -s "$SANDBOX/got3" ] || { echo "  [dbg] got3=$(tr '\n' '|' < "$SANDBOX/got3")"; fail list-empty; }
+}
+
+test_ss_65() { # [U12 · 2.4] label: …/docs/plans/YYYY-MM-DD/<이름> → YYYY-MM-DD/<이름>(공백·한글 그대로) · 그 밖(날짜 아닌 칸 · plans 밖) → basename
+  source_state_lib state_task_label
+  [ "$(state_task_label /r/docs/plans/2026-12-18/x)" = "2026-12-18/x" ] || fail label-dated
+  [ "$(state_task_label '/r/docs/plans/2026-12-18/기록 정리')" = "2026-12-18/기록 정리" ] || fail label-dated-korean-space
+  [ "$(state_task_label /r/docs/plans/abc/x)" = "x" ] || fail label-not-date-basename
+  [ "$(state_task_label /r/notes/x)" = "x" ] || fail label-outside-basename
+}
+
+# ── U15 · 설계 7.3 원자성 — 병렬 register · close · state_set 뒤 등록된 경로 집합 = (P − C) ∪ R
+_ss_atomic_case() { # <assert-prefix> <C 의 P 번호들(공백)> — P = p1..p4 를 차례로 등록(지금 작업 p4), 그다음 병렬 섞기
+  local pre="$1" cset="$2" i rc pids="" p
+  local -a P R
+  write_state UNSET 0 0 0
+  for i in 1 2 3 4; do P[$i]=$(_ss_task_dir "p$i"); R[$i]=$(_ss_task_dir "r$i"); done
+  for i in 1 2 3 4; do rc=0; state_task_register "$STATE" "${P[$i]}" || rc=$?; [ "$rc" = "0" ] || fail "$pre-seed-$i"; done
+  assert_state TASK_PATH "${P[4]}" "$pre-seed-current"
+  mkdir -p "$SANDBOX/atomic-$pre"
+  for i in 1 2 3 4; do ( rc=0; state_task_register "$STATE" "${R[$i]}" || rc=$?; echo "$rc" > "$SANDBOX/atomic-$pre/reg$i" ) & pids="$pids $!"; done
+  for i in $cset; do ( rc=0; state_task_close "$STATE" "${P[$i]}" || rc=$?; echo "$rc" > "$SANDBOX/atomic-$pre/close$i" ) & pids="$pids $!"; done
+  for i in 0 1 0 1 0 1; do ( state_set "$STATE" DEBT "$i" ) & pids="$pids $!"; done
+  for p in $pids; do wait "$p" || true; done
+  for p in "$SANDBOX/atomic-$pre"/*; do [ "$(cat "$p")" = "0" ] || { echo "  [dbg] $(basename "$p") rc=$(cat "$p")"; fail "$pre-op-rc"; }; done
+  { for i in 1 2 3 4; do case " $cset " in *" $i "*) ;; *) printf '%s\n' "${P[$i]}" ;; esac; printf '%s\n' "${R[$i]}"; done; } | LC_ALL=C sort > "$SANDBOX/atomic-$pre.want"
+  { grep '^TASK_PATH=' "$STATE" | cut -d= -f2- | grep -v '^$' || true
+    grep '^PARKED=' "$STATE" | sed -E 's/^PARKED=[01] (UNSET|auto|lazy) [01] //' || true; } | LC_ALL=C sort > "$SANDBOX/atomic-$pre.got"
+  cmp -s "$SANDBOX/atomic-$pre.want" "$SANDBOX/atomic-$pre.got" || { echo "  [dbg] got=$(tr '\n' '|' < "$SANDBOX/atomic-$pre.got") want=$(tr '\n' '|' < "$SANDBOX/atomic-$pre.want")"; fail "$pre-path-set"; }
+  [ -z "$(uniq -d "$SANDBOX/atomic-$pre.got")" ] || fail "$pre-no-dup"
+  [ "$(grep -c '^PARKED=' "$STATE" || true)" = "$(grep -cE '^PARKED=[01] (UNSET|auto|lazy) [01] /' "$STATE" || true)" ] || fail "$pre-parked-enum"
+  _ss_single_keys "$pre"
+  [ "$(_ss_corrupt_n)" = "0" ] || fail "$pre-no-quarantine"
+  local vrc=0; state_ensure_valid "$STATE" || vrc=$?
+  [ "$vrc" = "0" ] && [ "${STATE_QUARANTINED:-x}" = "0" ] || fail "$pre-result-valid"
+}
+
+test_ss_66() { # [U15 · 7.3 원자성] 병렬 register(R) · close(C = 보관된 p1·p2 — 지금 작업 아님) · state_set DEBT → 경로 집합 = (P − C) ∪ R · 키 단일 · 격리 없음
+  source_state_lib state_task_register state_task_close state_set state_ensure_valid
+  _ss_atomic_case atomic-parked "1 2"
+}
+
+test_ss_67() { # [U15 · 7.3 원자성] 같은 섞기, C 에 지금 작업 p4 가 든 변형(p3·p4) → 경로 집합 = (P − C) ∪ R (TASK_PATH 가 없어도 같은 식)
+  source_state_lib state_task_register state_task_close state_set state_ensure_valid
+  _ss_atomic_case atomic-current "3 4"
+}
