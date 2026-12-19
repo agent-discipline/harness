@@ -1102,3 +1102,101 @@ test_rv_63_register_and_session_start_same_as_legacy() { # [M5 · 9절] task-mod
     rv_same_as_legacy "$s"
   done
 }
+
+# ═════════════════════ 고친 계약(task 이름은 글자 그대로 · NUL 은 판정 불가) + 지금도 맞지만 시험이 없던 review 분기의 차례
+rv_reviewed_n() { grep -c '^REVIEWED=' "$STATE" 2>/dev/null || true; }
+
+test_rv_70_review_pass_compares_task_names_as_text_not_numbers() { # 표에 01(모두 닫음) · T02(열림) — review-pass 1 · 1.0 은 기록 없음 · 01 은 기록 · 그 뒤 L1 통과
+  local a fp; a=$(rv_folder a)
+  rv_log "$a" "$(rv_row 01 '명세 1' '요구 a' 'src/app.sh:1 c1' 닫음)" "$(rv_row T02 '명세 3' '요구 c' '' 열림)"
+  rv_state review 1 0 0 "$a"
+  local arg
+  for arg in 1 1.0; do
+    rv_ss review-pass "$arg" "$STATE"
+    [ "$HOOK_EXIT" != 0 ] || { rv_dbg; fail "rv70-$arg-not-exit0"; }
+    [ "$(rv_reviewed_n)" = 0 ] || { rv_state_dbg; fail "rv70-$arg-no-reviewed-line"; }
+  done
+  rv_l1; rv_assert_wait_block 01 "$a" rv70-still-waiting
+  fp=$(rv_fp 01 "명세 1${RV_TAB}요구 a${RV_TAB}src/app.sh:1 c1")
+  rv_ss review-pass 01 "$STATE"; rv_exit 0 rv70-01-exit0
+  rv_line "REVIEWED=$fp $a" rv70-01-reviewed-line
+  [ "$(rv_reviewed_n)" = 1 ] || { rv_state_dbg; fail rv70-01-single-line; }
+  rv_l1; rv_assert_pass rv70-l1-after-pass
+}
+
+test_rv_71_tasks_1_and_01_are_different_tasks() { # 표에 1(닫음) · 01(열림) — 판정 불가가 아니라 1 만 대기 · 1 을 통과하면 대기 없음
+  local a; a=$(rv_folder a)
+  rv_log "$a" "$(rv_row 1 '명세 1' '요구 a' 'src/app.sh:1 c1' 닫음)" "$(rv_row 01 '명세 2' '요구 b' '' 열림)"
+  rv_state review 1 0 0 "$a"
+  rv_wait "$a"; rv_rc 4 rv71-waiting-rc4; rv_libout 1 rv71-only-1-waits
+  rv_l1
+  rv_block_common rv71-l1
+  rv_err_has '함께 읽지 않았다' rv71-wait-word
+  rv_err_lacks '판정할 수 없다' rv71-not-undecidable
+  rv_ss review-pass 1 "$STATE"; rv_exit 0 rv71-pass-1
+  rv_line "REVIEWED=$(rv_fp 1 "명세 1${RV_TAB}요구 a${RV_TAB}src/app.sh:1 c1") $a" rv71-reviewed-line
+  rv_wait "$a"; rv_rc 0 rv71-after-pass-rc0
+  rv_l1; rv_assert_pass rv71-l1-after-pass
+}
+
+test_rv_72_nul_byte_in_log_blocks_l1_as_undecidable() { # 닫음 줄 뒤 NUL 에 이어 다른 task(T03)의 닫음 줄 — T01 은 통과 · T02 열림이어도 L1 exit 2(판정 불가)
+  local a; a=$(rv_folder a)
+  printf '# log\n\n## 요구 대조\n\n%s\n%s\n%s\n| T01 | 명세 1 | 요구 a | src/app.sh:1 c1 | 닫음 |\0| T03 | 명세 9 | 요구 z | src/z.sh:1 c9 | 닫음 |\n| T02 | 명세 3 | 요구 c | | 열림 |\n\n## 리뷰 ledger\n' \
+    "$RV_MARK" "$RV_HEAD" "$RV_SEP" > "$a/log.md"
+  [ "$(LC_ALL=C tr -dc '\000' < "$a/log.md" | wc -c | tr -d ' ')" = 1 ] || fail rv72-fixture-one-nul
+  rv_state review 1 0 0 "$a"; rv_reviewed "$(rv_fp T01 "명세 1${RV_TAB}요구 a${RV_TAB}src/app.sh:1 c1")" "$a"
+  rv_l1
+  rv_exit 2 rv72-exit2
+  rv_err_has '판정할 수 없다' rv72-undecidable-word
+  rv_err_lacks '함께 읽지 않았다' rv72-not-wait-word
+  rv_not_quarantined rv72; rv_mode review rv72-mode-kept
+}
+
+test_rv_73_closed_row_with_empty_made_cell_blocks_by_req_check_first() { # review 에서도 닫음 줄의 만든 곳 빈 칸은 요구 대조가 먼저 막는다
+  local a; a=$(rv_folder a)
+  rv_log "$a" "$(rv_row T01 '명세 1' '요구 a' '' 닫음)" "$(rv_row T02 '명세 3' '요구 c' '' 열림)"
+  rv_state review 1 0 0 "$a"
+  rv_l1
+  rv_exit 2 rv73-exit2
+  rv_err_has '[gate-guard] 요구 대조' rv73-reqcheck-word
+  rv_err_lacks '함께 읽지 않았다' rv73-not-review-wait
+  rv_not_quarantined rv73; rv_mode review rv73-mode-kept
+}
+
+test_rv_74_compact_reread_gate_blocks_in_review() { # review 통과 상태 + 압축 표지(.compact) · 아직 안 읽음 → 메인 L1 exit 2(미독) — 표지 없으면 통과(짝)
+  rv_review_case pass
+  rv_l1; rv_assert_pass rv74-before-compact
+  printf '%s\n' "$(( $(date +%s) - 100 ))" > "$STATE_DIR/$SID.compact"
+  rv_l1
+  rv_exit 2 rv74-exit2
+  rv_err_has '압축 뒤 작업 기록 미독' rv74-reread-word
+  rv_err_has "$RV_A/log.md" rv74-lists-log
+  rv_err_lacks '[gate-guard] review' rv74-not-review-gate
+  rv_not_quarantined rv74; rv_mode review rv74-mode-kept
+}
+
+test_rv_75_worker_write_with_parked_task_gets_notice_in_review() { # review 통과 상태 + 보관 줄 → 워커 L1 exit 0 + additionalContext "[작업] … 2026-12-19/a" — 보관 줄 없으면 알림 없음(짝)
+  rv_review_case pass
+  rv_l1 worker-1
+  rv_exit 0 rv75-noparked-exit0
+  rv_out_lacks '[작업]' rv75-noparked-no-notice
+  local b; b=$(rv_folder b); rv_log_lines "$b" '# log'; rv_parked 1 auto 0 "$b"
+  rv_l1 worker-1
+  rv_exit 0 rv75-exit0
+  printf '%s' "$HOOK_STDOUT" | jq -se --arg n '2026-12-19/a' 'length == 1
+      and .[0].hookSpecificOutput.hookEventName == "PreToolUse"
+      and (.[0].hookSpecificOutput.additionalContext | type == "string" and startswith("[작업]") and contains($n))
+      and (.[0].hookSpecificOutput | has("permissionDecision") | not)' >/dev/null 2>&1 \
+    || { rv_dbg; fail rv75-notice; }
+}
+
+test_rv_76_deployed_tools_path_is_l1() { # ~/.claude/tools/review-page/x.py Write 는 SPEC=0 · MODE=UNSET 에서 막힌다 — ~/.claude 의 배포 밖 경로는 통과(짝)
+  mkdir -p "$HOME_DIR/.claude/tools/review-page" "$HOME_DIR/.claude/notes"
+  local t="$HOME_DIR/.claude/tools/review-page/x.py"
+  rv_state UNSET 0 0 0 -
+  rv_write "$t"; rv_exit 2 rv76-spec0-exit2; rv_err_has 'SPEC=0' rv76-spec0-word
+  rv_write "$HOME_DIR/.claude/notes/x.md"; rv_exit 0 rv76-spec0-control-not-deploy
+  rv_state UNSET 1 0 0 -
+  rv_write "$t"; rv_exit 2 rv76-unset-exit2; rv_err_has 'MODE=UNSET' rv76-unset-word
+  rv_write "$HOME_DIR/.claude/notes/x.md"; rv_exit 0 rv76-unset-control-not-deploy
+}
