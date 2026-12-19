@@ -1,11 +1,11 @@
-# state-lib.sh — 게이트 상태 계층 공용 라이브러리 (SCHEMA=5 — 작업마다 게이트 상태 2026-12-18 · 처음 SCHEMA=4 v4 2026-07-21).
+# state-lib.sh — 게이트 상태 계층 공용 라이브러리 (SCHEMA=5 — 작업마다 게이트 상태 2026-12-18 · MODE review 2026-12-19 · 처음 SCHEMA=4 v4 2026-07-21).
 # 소유: harness-v4-slimdown task-04 (게이트 상태 전이 — core v4 §1). 상태를 읽거나 쓰는 훅이 source 한다:
 #   session-mode-guard / gate-guard / task-mode-guard / reinject-mode / set-state(CLI).
 # 이 파일은 실행 훅이 아니라 라이브러리다(settings.json 등록 금지 — 함수 정의만, source 시 부작용 없음).
 #
 # 계약 (core.md §1 C2·C3 · master-plan §2 C3):
 #   위치 <project>/.claude/lazymode/<session_id> — flat KEY=value, **1행 SCHEMA=5**.
-#   키: MODE ∈ {UNSET,auto,lazy} · SPEC ∈ {0,1}(명세 합의) · PENDING_GATE ∈ {0,1}(lazy) · DEBT ∈ {0,1}(긴급 빚) · TASK_PATH.
+#   키: MODE ∈ {UNSET,auto,lazy,review} · SPEC ∈ {0,1}(명세 합의) · PENDING_GATE ∈ {0,1}(lazy) · DEBT ∈ {0,1}(긴급 빚) · TASK_PATH.
 #   맨 위 MODE·SPEC·PENDING_GATE·TASK_PATH = 지금 작업. 보관한 다른 작업은 줄마다
 #     `PARKED=<SPEC> <MODE> <PENDING_GATE> <작업 폴더>`(넷째 칸부터 줄 끝까지가 경로 — 공백·탭·= 그대로). DEBT 는 세션 공통 한 줄.
 #   쓰기 = temp + mv 원자 교체 + **전 writer 동일 flock(-w 2 재시도)**. 읽기 = grep 파서(source·eval 금지).
@@ -179,10 +179,10 @@ _state_warn_unprotected() {
   echo "[state-lib] 경고: 상태 디렉토리 보호 미보장(${STATE_ENSURE_REASON:-unknown}) — 상태파일이 git status에 노출될 수 있습니다." >&2
 }
 
-# MODE enum 검증 — auto|lazy + UNSET. 구 모드값(pair·refactor·fast 및 v2 계열)은 여기서 탈락 → 손상 처리(quarantine).
+# MODE enum 검증 — auto|lazy|review + UNSET. 구 모드값(pair·refactor·fast 및 v2 계열)은 여기서 탈락 → 손상 처리(quarantine).
 state_valid_mode() {
   case "${1:-}" in
-    UNSET|auto|lazy) return 0 ;;
+    UNSET|auto|lazy|review) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -333,13 +333,13 @@ state_ensure_valid() {
       done
       # CR 이 파일 어디든 있으면 손상(줄 끝 CR 로 꼴 검사를 비켜 가는 길 차단).
       if [ "$corrupt" = 0 ] && grep -q "$(printf '\r')" "$p" 2>/dev/null; then corrupt=1; fi
-      # PARKED 줄: 꼴 `PARKED=[01] (UNSET|auto|lazy) [01] /.+` · 경로(넷째 칸부터 줄 끝)끼리 중복 없음 · 경로 ≠ TASK_PATH.
+      # PARKED 줄: 꼴 `PARKED=[01] (UNSET|auto|lazy|review) [01] /.+` · 경로(넷째 칸부터 줄 끝)끼리 중복 없음 · 경로 ≠ TASK_PATH.
       #   PARKED 는 여러 줄이 정상이라 위 중복 키 목록에 넣지 않는다. 바이트로 비교(LC_ALL=C). awk 실패(읽기 등)도 손상으로 본다.
       if [ "$corrupt" = 0 ]; then
         LC_ALL=C awk '
           /^TASK_PATH=/ { if (!tps) { tp = substr($0, 11); tps = 1 }; next }
           /^PARKED=/ { path = $0
-                       if (!sub(/^PARKED=[01] (UNSET|auto|lazy) [01] \//, "/", path) || path == "/") { bad = 1; exit }
+                       if (!sub(/^PARKED=[01] (UNSET|auto|lazy|review) [01] \//, "/", path) || path == "/") { bad = 1; exit }
                        if (path in seen) { bad = 1; exit }
                        seen[path] = 1; order[++n] = path }
           END { if (bad) exit 1
@@ -427,14 +427,14 @@ state_task_register() { # <state> <folder> → rc 0/10/11/4/6/1
     /^MODE=/         { if (!ms) { m = substr($0, 6); ms = 1 }; next }
     /^SPEC=/         { if (!ss) { s = substr($0, 6); ss = 1 }; next }
     /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 }; next }
-    /^PARKED=/ { path = $0; if (sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) parked = 1 }
+    /^PARKED=/ { path = $0; if (sub(/^PARKED=[01] (UNSET|auto|lazy|review) [01] /, "", path) && path == f) parked = 1 }
     { keep[++k] = $0 }
     END {
       if (tps && tp == f) exit 10
       if (parked) exit 11
       print schema
       for (i = 1; i <= k; i++) print keep[i]
-      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
+      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy|review)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
         print "PARKED=" s " " m " " pg " " tp
       print "MODE=UNSET"; print "SPEC=0"; print "PENDING_GATE=0"; print "TASK_PATH=" f
     }' "$folder"
@@ -454,7 +454,7 @@ state_task_switch() { # <state> <folder> → rc 0/10/3/2/6/1
     /^SPEC=/         { if (!ss) { s = substr($0, 6); ss = 1 }; next }
     /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 }; next }
     /^PARKED=/ { path = $0
-                 if (!found && sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) {
+                 if (!found && sub(/^PARKED=[01] (UNSET|auto|lazy|review) [01] /, "", path) && path == f) {
                    found = 1; ts = substr($0, 8, 1); r = substr($0, 10); i = index(r, " ")
                    tm = substr(r, 1, i - 1); tpg = substr(r, i + 1, 1); next } }
     { keep[++k] = $0 }
@@ -464,7 +464,7 @@ state_task_switch() { # <state> <folder> → rc 0/10/3/2/6/1
       if (!found) exit 12
       print schema
       for (i = 1; i <= k; i++) print keep[i]
-      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
+      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy|review)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
         print "PARKED=" s " " m " " pg " " tp
       print "MODE=" tm; print "SPEC=" ts; print "PENDING_GATE=" tpg; print "TASK_PATH=" f
     }' "${2:-}"
@@ -481,7 +481,7 @@ state_task_close() { # <state> <folder> → rc 0/2/3/6/1
     /^TASK_PATH=/    { if (!tps) { tp = substr($0, 11); tps = 1 } }
     /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 } }
     /^PARKED=/ { path = $0
-                 if (!hit && sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) {
+                 if (!hit && sub(/^PARKED=[01] (UNSET|auto|lazy|review) [01] /, "", path) && path == f) {
                    hit = k; r = substr($0, 10); hpg = substr(r, index(r, " ") + 1, 1) } }
     END {
       if (tps && tp == f) {
@@ -755,4 +755,147 @@ state_reqcheck_findings() { # <state_dir> <sid> <task_path>
     esac
   done <<< "$paths"
   return 0
+}
+
+# ── review 방식 — task 를 닫을 때마다 함께 읽기 (설계 docs/plans/2026-12-19/review-with-user/design.md 2.2 · 3.8절) ──────────
+# 통과 기록 = 상태 파일의 `REVIEWED=<지문> <작업 폴더>` 줄(모르는 키라 등록 · 전환 · 지우기 · clear · state_set 이 그대로 남긴다 —
+#   격리 때만 사라진다). 쓰는 길은 state_review_pass(set-state review-pass) 하나. 대기는 상태에 두지 않고 판정할 때마다 표에서 다시 센다.
+#   요구 대조 파서(state_reqcheck_scan)와 표 형식은 바꾸지 않는다 — 꼴 검사는 파서에 맡기고 같은 파일을 다시 읽어 줄만 뽑는다.
+
+# 요구 대조 표의 줄 — rc 0: stdout 줄마다 `<task>\t<상태>\t<원문 위치>\t<요구>\t<만든 곳>`(표 차례).
+#   칸 다루기(지문 재료의 유일한 규칙): ① 줄 앞뒤 공백 · 탭 · CR 을 뗀다 ② 뗀 줄에 제어 바이트(0x01–0x08 · 0x0B–0x1F · 0x7F —
+#   줄 가운데 CR 포함)가 있으면 rc 1 ③ `\|` 를 0x01 로 바꿔 `|` 로 다섯 칸을 가르고 칸마다 앞뒤 공백 · 탭 · CR 을 뗀 뒤 0x01 을
+#   `\|` 두 글자로 되돌린다(그 밖은 바이트 그대로) ④ task · 원문 위치 · 요구 · 만든 곳 칸 안에 탭이 남으면 rc 1(바꾸지 않는다).
+#   rc 1 = 판정 불가(stdout 까닭 한 줄 — 파서의 까닭 그대로 · 칸 검사 까닭 · 줄 뽑기 실패) · rc 2 = 표지 없음(파일은 있다)
+#   · rc 3 = log 파일 없음(파서를 부르기 전에 본다 — 심링크는 "있음"으로 보고 파서가 rc 1).
+#   두 읽기 사이에 파일이 바뀌어 표를 못 찾거나 줄 수가 파서와 어긋나면 rc 1. 줄은 성공했을 때만 낸다.
+state_review_rows() { # <log.md> → rc 0/1/2/3
+  local f="${1:-}" scan scan_rc=0 out arc=0 line rest total got
+  [ -n "$f" ] || { printf '%s\n' "log 경로가 비었음"; return 1; }
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then return 3; fi
+  scan=$(state_reqcheck_scan "$f") || scan_rc=$?
+  case "$scan_rc" in
+    0) ;;
+    1) printf '%s\n' "${scan:-요구 대조 표 판정 불가: $f}"; return 1 ;;
+    2) return 2 ;;
+    *) printf '%s\n' "요구 대조 표 판정 불가(파서 rc $scan_rc): $f"; return 1 ;;
+  esac
+  # awk: 표지 줄 = 줄 전체(앞뒤 공백 · 탭 · CR 무시)가 표지인 줄 · 표지와 머리 줄 사이 빈 줄 건너뛰기 · 머리 줄 · 구분 줄 다음
+  #   `|` 로 시작하는 줄까지가 표 — 파서와 같은 규칙. 표지 줄은 파일 끝까지 센다(하나가 아니면 그 사이 바뀐 것).
+  out=$(_RQ_M="$REQCHECK_MARKER" _RQ_H="$REQCHECK_HEADER" LC_ALL=C awk '
+    function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function unesc(s,   o, i) { o = ""; while ((i = index(s, "\001")) > 0) { o = o substr(s, 1, i - 1) "\\|"; s = substr(s, i + 1) }; return o s }
+    function die(m) { if (!bad) why = m; bad = 1 }
+    { line = trim($0); if (line == ENVIRON["_RQ_M"]) marks++ }
+    bad { next }
+    st == 0 { if (line == ENVIRON["_RQ_M"]) st = 1; next }
+    st == 1 { if (line == "") next
+              if (line != ENVIRON["_RQ_H"]) { die("줄 뽑기 실패 — 머리 줄이 다름 (" NR "행)"); next }; st = 2; next }
+    st == 2 { if (substr(line, 1, 1) != "|") { die("줄 뽑기 실패 — 구분 줄이 다름 (" NR "행)"); next }; st = 3; next }
+    st == 3 { if (substr(line, 1, 1) != "|") { st = 4; next }
+              if (line ~ /[\001-\010\013-\037\177]/) { die("요구 대조 표의 칸에 탭 · 제어 문자 (" NR "행) — review 방식은 칸 글자로 지문을 만든다"); next }
+              gsub(/\\\|/, "\001", line)
+              if (length(line) < 2 || substr(line, length(line)) != "|") { die("줄 뽑기 실패 — 줄이 | 로 끝나지 않음 (" NR "행)"); next }
+              n = split(substr(line, 2, length(line) - 2), c, "|")
+              if (n != 5) { die("줄 뽑기 실패 — 칸 수가 5가 아님 (" NR "행)"); next }
+              for (i = 1; i <= 5; i++) c[i] = trim(c[i])
+              for (i = 1; i <= 4; i++) if (index(c[i], "\t")) { die("요구 대조 표의 칸에 탭 · 제어 문자 (" NR "행) — review 방식은 칸 글자로 지문을 만든다"); next }
+              if (c[1] == "" || (c[5] != "열림" && c[5] != "닫음")) { die("줄 뽑기 실패 — task · 상태 칸 (" NR "행)"); next }
+              row[++k] = unesc(c[1]) "\t" c[5] "\t" unesc(c[2]) "\t" unesc(c[3]) "\t" unesc(c[4])
+              next }
+    END { if (bad) { print why; exit 1 }
+          if (marks != 1 || st < 3) { print "줄 뽑기 실패 — 표지 · 표를 다시 찾지 못함(읽는 사이 log 가 바뀜)"; exit 1 }
+          for (i = 1; i <= k; i++) print row[i] }
+  ' "$f" 2>/dev/null) || arc=$?
+  if [ "$arc" != 0 ]; then
+    case "$out" in ''|*$'\t'*) out="줄 뽑기 실패(awk rc $arc): $f" ;; esac
+    printf '%s\n' "${out%%$'\n'*}"; return 1
+  fi
+  # 파서가 센 task 별 줄 수(OPEN 줄의 넷째 값)와 뽑은 줄 수가 같은지 — 파서의 task 는 `\|` 를 0x01 로 둔 글자다.
+  while IFS= read -r line; do
+    case "$line" in OPEN$'\t'*) ;; *) continue ;; esac
+    rest="${line#OPEN$'\t'}"; total="${rest##*$'\t'}"; rest="${rest%$'\t'*}"; rest="${rest%$'\t'*}"
+    got=$(printf '%s\n' "$out" | _RV_T="$rest" LC_ALL=C awk -F '\t' '{ t = $1; gsub(/\\\|/, "\001", t); if (t == ENVIRON["_RV_T"]) n++ } END { print n + 0 }') || got=""
+    [ "$got" = "$total" ] || { printf '%s\n' "줄 뽑기 실패 — 파서와 줄 수가 어긋남(읽는 사이 log 가 바뀜): $f"; return 1; }
+  done <<< "$scan"
+  [ -z "$out" ] || printf '%s\n' "$out"
+  return 0
+}
+
+# 지문 — 재료 바이트 = <task> "\n" 다음 그 task 의 줄마다(표 차례) <원문 위치> "\t" <요구> "\t" <만든 곳> "\n".
+#   둘째 인자 = 그 줄들(줄마다 `<원문 위치>\t<요구>\t<만든 곳>` — 끝 개행은 있어도 없어도 같다). stdout `<CRC>-<바이트 수>`(POSIX cksum).
+#   실패 = rc 1(출력 없음). 골든: 설계 2.4절 표의 T01 → 2725721981-110.
+state_review_fingerprint() { # <task> <재료 줄들> → rc 0/1
+  local task="${1:-}" m="${2:-}" ck crc bytes
+  [ -n "$task" ] && [ -n "$m" ] || return 1
+  while [ "${m%$'\n'}" != "$m" ]; do m="${m%$'\n'}"; done
+  ck=$(printf '%s\n%s\n' "$task" "$m" | LC_ALL=C cksum 2>/dev/null) || return 1
+  read -r crc bytes _ <<< "$ck" || true
+  case "$crc" in ''|*[!0-9]*) return 1 ;; esac
+  case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s-%s\n' "$crc" "$bytes"
+}
+
+# 함께 읽기 판정 — <작업 폴더>/log.md 를 state_review_rows 로 읽어 줄이 모두 닫음인 task 마다 지문을 만들고, 상태 파일에
+#   `REVIEWED=<지문> <작업 폴더>` 줄이 글자 그대로(grep -qxF) 없으면 그 task 는 대기. 잠금 없이 읽는다(state_get 과 같은 규약).
+#   rc(차례대로 — 처음 걸린 것): 1 판정 불가(stdout 까닭 한 줄 — 폴더가 빈 값 · 상태 파일 읽기 실패 포함) · 3 log 파일 없음
+#   (stdout log 경로) · 2 표지 없음 · 4 대기(stdout 대기 task 줄마다, 처음 나온 차례) · 5 열림 줄 없음(대기 없음 — 줄이 없는 표
+#   포함) · 0 통과(대기 없음 · 열림 줄 하나 이상). rc 0 · 2 · 5 는 stdout 없음. 부르는 쪽은 rc 로만 가르고 예상 밖 rc 는 판정 불가로 다룬다.
+state_review_waiting() { # <state> <작업 폴더> → rc 0/1/2/3/4/5
+  local st="${1:-}" dir="${2:-}" f rows rrc=0 summary opens task mat fp grc waiting=""
+  [ -n "$dir" ] || { printf '%s\n' "지금 작업 없음(TASK_PATH 빈 값)"; return 1; }
+  f="$dir/log.md"
+  rows=$(state_review_rows "$f") || rrc=$?
+  case "$rrc" in
+    0) ;;
+    1) printf '%s\n' "${rows:-요구 대조 표 판정 불가: $f}"; return 1 ;;
+    2) return 2 ;;
+    3) printf '%s\n' "$f"; return 3 ;;
+    *) printf '%s\n' "요구 대조 표 판정 불가(rc $rrc): $f"; return 1 ;;
+  esac
+  # 첫 줄 = 열림 줄 수, 다음 줄부터 = 줄이 모두 닫음인 task(처음 나온 차례). 닫음과 열림이 섞인 task 는 끝나지 않은 것.
+  summary=$(printf '%s\n' "$rows" | LC_ALL=C awk -F '\t' '
+    $0 == "" { next }
+    !($1 in seen) { seen[$1] = 1; order[++k] = $1 }
+    $2 == "열림" { open[$1] = 1; opens++ }
+    END { print opens + 0; for (i = 1; i <= k; i++) if (!(order[i] in open)) print order[i] }') \
+    || { printf '%s\n' "줄 세기 실패: $f"; return 1; }
+  opens="${summary%%$'\n'*}"
+  case "$opens" in ''|*[!0-9]*) printf '%s\n' "줄 세기 실패: $f"; return 1 ;; esac
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    mat=$(printf '%s\n' "$rows" | _RV_T="$task" LC_ALL=C awk -F '\t' '$1 == ENVIRON["_RV_T"] { print $3 "\t" $4 "\t" $5 }') \
+      || { printf '%s\n' "줄 뽑기 실패: $task"; return 1; }
+    fp=$(state_review_fingerprint "$task" "$mat") || { printf '%s\n' "지문 계산 실패: $task"; return 1; }
+    grc=0; grep -qxF -- "REVIEWED=$fp $dir" "$st" 2>/dev/null || grc=$?
+    case "$grc" in
+      0) ;;
+      1) waiting+="$task"$'\n' ;;
+      *) printf '%s\n' "상태 파일을 읽을 수 없음: $st"; return 1 ;;
+    esac
+  done <<< "$(printf '%s\n' "$summary" | sed '1d')"
+  if [ -n "$waiting" ]; then printf '%s' "$waiting"; return 4; fi
+  [ "$opens" -gt 0 ] || return 5
+  return 0
+}
+
+# 통과 기록 — _state_task_rewrite 위에서: TASK_PATH 줄 ≠ 작업 폴더 → rc 2(무변경) · 같은 REVIEWED 줄이 있음 → rc 10(무변경)
+#   · 그 밖 → 모든 줄 그대로 + 끝에 `REVIEWED=<지문> <작업 폴더>`(rc 0). rc 6 SCHEMA≠5 · rc 1 실패.
+#   지문 · 폴더가 비었거나 개행 · CR 이 들면(지문은 공백도) 잠금 전에 rc 4. 지문과 폴더는 _ST_F 하나에 `<지문> <폴더>` 로 넘긴다.
+state_review_pass() { # <state> <작업 폴더> <지문> → rc 0/2/10/4/6/1
+  local folder="${2:-}" fp="${3:-}"
+  [ -n "$folder" ] && [ -n "$fp" ] || return 4
+  case "$folder$fp" in *$'\n'*|*$'\r'*) return 4 ;; esac
+  case "$fp" in *[[:space:]]*) return 4 ;; esac
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"]; i = index(f, " "); dir = substr(f, i + 1); want = "REVIEWED=" substr(f, 1, i - 1) " " dir }
+    /^TASK_PATH=/ { if (!tps) { tp = substr($0, 11); tps = 1 } }
+    $0 == want { have = 1 }
+    { line[++k] = $0 }
+    END {
+      if (!tps || tp != dir) exit 12
+      if (have) exit 10
+      for (i = 1; i <= k; i++) print line[i]
+      print want
+    }' "$fp $folder"
 }

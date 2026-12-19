@@ -102,7 +102,7 @@ case "$REG_RC" in
     case "$PREV_TASK" in
       /*) NOTICE="$NOTICE 앞 작업(\`$(state_task_label "$PREV_TASK")\`)의 합의는 보관(돌아가기: set-state.sh task-switch <폴더> — 승인 창)." ;;
     esac
-    NOTICE="$NOTICE DEBT 유지. 돌고 있는 워커의 코드 쓰기는 이제 이 작업으로 판정된다. 정상 경로: 명세(필수 6칸) 사용자 합의 → set-state.sh spec-approved → 자율성 2택(auto 기본 권장/lazy) → set-state.sh mode <선택>. 긴급(log 먼저 만든 경우): 사용자 긴급 확인(+불가역 데이터 턱) → set-state.sh emergency. 상태파일: .claude/lazymode/$SESSION_ID"
+    NOTICE="$NOTICE DEBT 유지. 돌고 있는 워커의 코드 쓰기는 이제 이 작업으로 판정된다. 정상 경로: 명세(필수 6칸) 사용자 합의 → set-state.sh spec-approved → 자율성 3택(auto 기본 권장/lazy/review) → set-state.sh mode <선택>. 긴급(log 먼저 만든 경우): 사용자 긴급 확인(+불가역 데이터 턱) → set-state.sh emergency. 상태파일: .claude/lazymode/$SESSION_ID"
     # 옮겨지지 않은 질문·답(설계 6 (i)) — 막을 수 없는 경로라 알리기만 한다.
     [ -s "$STATE.decisions" ] \
       && NOTICE="$NOTICE 세션 사이드카에 옮겨지지 않은 질문·답이 있다 — 다음 기록 때 이 작업의 decisions.md로 옮겨진다(앞 작업의 것일 수 있다)."
