@@ -7,18 +7,24 @@ python3 build_review_page.py <대상 저장소> <페이지 폴더>
   review.json  읽는 대상(target)·범위(base·head)·커밋 목록·합침 커밋·기록 커밋·요약·읽는 순서
   c<N>.json    N번째로 읽는 커밋(합침·기록 커밋 뺌)의 설명(파일 → 덩어리)
 출력 (<페이지 폴더>/):
-  index.html, c<N>.html, style.css(이 폴더의 review_page.css를 복사)
-  모든 검사를 통과한 뒤에만 쓴다 — 실패면 하나도 쓰지 않는다.
+  index.html, c<N>.html, style.css(이 폴더의 review_page.css를 복사). 이번에 만들지 않은 옛 c<N>.html은 지운다.
+  모든 검사를 통과한 뒤에만 쓴다 — 실패면 하나도 쓰지 않는다. 모두 임시 이름으로 쓴 뒤 차례로 바꾼다.
 종료 코드: 0 통과 · 1 검사 실패(까닭과 안 실린 줄 — stderr) · 2 사용법
 확인용: ONLY=1,2 를 앞에 붙이면 범위·합침·기록 커밋 검사는 그대로 모두 돌리고,
-        줄 검사와 페이지 생성만 그 장으로 좁힌다(목차 없음). 사용자와 읽는 페이지는 ONLY 없이 만든다.
+        줄 검사와 페이지 생성만 그 장으로 좁힌다(목차 없음). 결과는 <페이지 폴더>/check/ 에 쓰고
+        (c<N>.html·style.css, 장마다 "확인용" 띠) 페이지 폴더 바로 아래는 건드리지 않는다.
+        사용자와 읽는 페이지는 ONLY 없이 만든다.
 
-대상 저장소에는 git 읽기 명령만 쓴다. git 출력은 bytes로 받아 UTF-8 strict로 풀고 줄은 \\n으로만 가른다.
+대상 저장소는 바꾸지 않는다 — git 읽기 명령만 쓰고, 객체를 만드는 merge-tree는 임시 객체 폴더에 쓴다.
+git 출력은 bytes로 받아 UTF-8 strict로 풀고 줄은 \\n으로만 가른다. git 속성·설정이 글 파일을 바이너리로
+만들지 않게 diff에 --text를 붙이고, 바이너리는 도구가 내용으로 정한다(옛·새 내용에 NUL 바이트가 있거나
+UTF-8이 아니면 바이너리 — binary_note가 있어야 한다).
 검사:
   1 범위의 커밋이 빠짐없다(첫 부모 사슬 = commits, base..head 전체 집합 = 첫 부모 사슬 집합, 빈 범위는 실패)
   2 커밋마다 더하거나 지운 줄이 모두 덩어리에 실렸고, diff로 다시 짠 파일이 git 원문과 같다
-  3 합침 커밋이 스스로 만든 줄이 없다(git diff-tree --cc)
-  4 기록 커밋은 정해진 작업 기록 파일만 바꿨다
+  3 합침 커밋이 스스로 만든 줄이 없다 — 부모가 정확히 둘이고, git merge-tree --write-tree <부모1> <부모2>가
+    충돌 없이 끝나며 그 트리가 합침 커밋의 트리와 같다(git 2.38 이상 — 모르면 실패)
+  4 기록 커밋은 정해진 작업 기록 파일만 바꿨고, 그 파일은 보통 파일(모드 100644·100755)이다
   5 덩어리 데이터(겹침·차례·starts·크기·접기·import)
   6 만든 HTML에 표가 없다
 """
@@ -28,10 +34,16 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 MAX_ROWS = 45  # 안전 상한 — 끊는 기준은 뜻이고, 이 수를 넘으면 실패시켜 다시 끊게 한다
 SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
 RECORD_NAMES = ("log.md", "decisions.md", "requirement-spec.md")
+REGULAR_MODES = ("100644", "100755")
+# 속성(-diff·binary)·큰 파일 기준이 글 파일을 바이너리로 만들지 않게 — 바이너리는 도구가 내용으로 정한다.
+GIT_OPTS = ("-c", "diff.suppressBlankEmpty=false", "-c", "core.attributesFile=/dev/null",
+            "-c", "core.bigFileThreshold=1024g")
+DIFF_OPTS = ("--no-ext-diff", "--no-textconv", "--no-color", "--text")
 
 
 class Fail(Exception):
@@ -48,9 +60,11 @@ def _git_env():
     return env
 
 
-def git_raw(repo, *args, ok_codes=(0,)):
-    cmd = ["git", "-C", repo, "-c", "diff.suppressBlankEmpty=false", *args]
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_git_env())
+def git_raw(repo, *args, ok_codes=(0,), env_extra=None):
+    cmd = ["git", "-C", repo, *GIT_OPTS, *args]
+    env = _git_env()
+    env.update(env_extra or {})
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     if r.returncode not in ok_codes:
         raise Fail("git %s 실패: %s" % (" ".join(args), r.stderr.decode("utf-8", "replace").strip()))
     return r.returncode, r.stdout
@@ -80,14 +94,25 @@ def parents(repo, full):
     return git(repo, "log", "-1", "--no-show-signature", "--format=%P", full).split()
 
 
-def blob_text(repo, sha, path, what):
-    out = git_raw(repo, "show", "--no-ext-diff", "--no-textconv", "%s:%s" % (sha, path))[1]
-    return decode(out, what)
+def blob_bytes(repo, sha, path):
+    return git_raw(repo, "show", "--no-ext-diff", "--no-textconv", "%s:%s" % (sha, path))[1]
+
+
+def is_binary(*blobs):
+    """NUL 바이트가 있거나 UTF-8로 풀리지 않는 내용이 하나라도 있으면 바이너리."""
+    for b in blobs:
+        if b"\0" in b:
+            return True
+        try:
+            b.decode("utf-8")
+        except UnicodeDecodeError:
+            return True
+    return False
 
 
 def changed_files(repo, parent, full):
     """[(상태 글자, 옛 경로, 새 경로, 옛 모드, 새 모드)] — -z라 경로의 공백·탭에도 갈라지지 않는다."""
-    out = git_raw(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--raw", "-z", "-M", parent, full)[1]
+    out = git_raw(repo, "diff", *DIFF_OPTS, "--raw", "-z", "-M", parent, full)[1]
     toks = out.split(b"\0")
     if toks and toks[-1] == b"":
         toks.pop()
@@ -113,8 +138,9 @@ def changed_files(repo, parent, full):
 
 
 def numstat(repo, x, y):
-    """{새 경로: (추가, 삭제) 또는 None(바이너리)}"""
-    out = git_raw(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--numstat", "-z", "-M", x, y)[1]
+    """{새 경로: (추가, 삭제) 또는 None} — None = git이 바이너리로 보고 줄 수를 내지 않음(numstat은 --text를
+    따르지 않는다, git 2.54 실측). 바이너리 판정은 is_binary가 하고, 글 파일이면 줄 수를 diff 줄에서 센다."""
+    out = git_raw(repo, "diff", *DIFF_OPTS, "--numstat", "-z", "-M", x, y)[1]
     toks = out.split(b"\0")
     if toks and toks[-1] == b"":
         toks.pop()
@@ -152,8 +178,7 @@ class Row(object):
 def full_diff_rows(repo, parent, full, old_path, new_path, fw):
     """파일 전체를 문맥으로 한 diff를 줄 목록으로. 덩어리(@@)가 없으면 None."""
     paths = [new_path] if old_path == new_path else [old_path, new_path]
-    out = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-U1000000",
-              parent, full, "--", *paths)
+    out = git(repo, "diff", *DIFF_OPTS, "-M", "-U1000000", parent, full, "--", *paths)
     lines = out.split("\n")  # \n으로만 가른다 — CR은 줄 글자의 일부로 남는다
     if lines and lines[-1] == "":
         lines.pop()
@@ -209,9 +234,15 @@ def esc(s):
     return html.escape(s, quote=True)
 
 
+# 코드 줄에서 보이지 않거나 글 방향을 바꾸는 글자 — bidi 제어 · 영폭 · 탭과 CR을 뺀 C0 제어 · DEL.
+INVISIBLE_RE = re.compile("[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def esc_code(s):
     # CR은 HTML이 줄바꿈으로 바꿔 읽으므로 보이는 표지로 싣는다(줄 가운데 CR이 든 줄도 한 줄로 보인다).
-    return esc(s).replace("\r", '<span class="cr">␍</span>')
+    # 보이지 않는 글자는 U+XXXX 표지로 바꾼다 — 원문 대조·빠짐없음 셈은 바꾸기 전 원문으로 한다.
+    out = esc(s).replace("\r", '<span class="cr">␍</span>')
+    return INVISIBLE_RE.sub(lambda m: '<span class="ctl">U+%04X</span>' % ord(m.group(0)), out)
 
 
 def fmt(s):
@@ -311,13 +342,33 @@ def check_merges(repo, rv, chain):
         raise Fail("합침: merges의 %s 는 범위 안의 합침 커밋이 아니다" % c)
     for c in chain:
         if c in actual:
-            out = git(repo, "diff-tree", "--no-ext-diff", "--no-textconv", "--no-color", "--cc", "-p", c)
-            lines = [l for l in out.split("\n") if l != ""]
-            if lines and lines[0] == c:
-                lines = lines[1:]
-            if lines:
-                raise Fail("합침: 커밋 %s 가 스스로 만든 줄이 있다(충돌 해소 등) — 아직 다루지 않는다, 따로 보여 준다" % c)
+            check_merge_tree(repo, c)
     return given
+
+
+def check_merge_tree(repo, c):
+    """두 부모를 git이 다시 합친 트리가 합침 커밋의 트리와 같아야 한다 — -s ours · 한쪽으로 푼 충돌처럼
+    --cc 출력이 비어도 한쪽 변경을 버린 합침을 잡는다."""
+    ps = parents(repo, c)
+    if len(ps) != 2:
+        raise Fail("합침: 커밋 %s 의 부모가 %d개다 — 부모가 둘인 합침만 다룬다, 따로 보여 준다" % (c, len(ps)))
+    tree = git(repo, "rev-parse", c + "^{tree}").strip()
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").strip()
+    # merge-tree는 합친 결과를 객체로 쓴다 — 대상 저장소를 바꾸지 않게 임시 객체 폴더에 쓰고 원래 객체는 빌려 읽는다.
+    with tempfile.TemporaryDirectory(prefix="review-page-") as tmp:
+        try:
+            rc, out = git_raw(repo, "merge-tree", "--write-tree", ps[0], ps[1], ok_codes=(0, 1),
+                              env_extra={"GIT_OBJECT_DIRECTORY": tmp, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects})
+        except Fail as e:
+            raise Fail("합침: 커밋 %s 를 검사하지 못했다 — git merge-tree --write-tree 가 돌지 않는다"
+                       "(git 2.38 이상이 있어야 한다): %s" % (c, e))
+    if rc == 1:
+        raise Fail("합침: 커밋 %s 의 두 부모는 충돌 없이 합쳐지지 않는다 — 충돌을 손으로 푼 합침이라"
+                   " 스스로 만든 줄이 있을 수 있다, 따로 보여 준다" % c)
+    merged = decode(out, "git merge-tree").split("\n")[0].strip()
+    if merged != tree:
+        raise Fail("합침: 커밋 %s 의 트리가 두 부모를 git이 다시 합친 트리와 다르다 — 합침이 스스로 바꾼 줄이 있다"
+                   "(-s ours · 한쪽으로 푼 충돌 · 손으로 고친 줄 등), 따로 보여 준다" % c)
 
 
 def records_prefix(repo):
@@ -355,10 +406,13 @@ def check_records(repo, rv, chain, merges):
         if not files:
             raise Fail("기록 커밋: %s 가 바꾼 파일이 없다" % full)
         bad = []
-        for letter, old, new, _, _ in files:
+        for _, old, new, old_mode, new_mode in files:
             for p in sorted(set([old, new])):
                 if not is_record_path(p, prefix):
                     bad.append(p)
+            for m in (old_mode, new_mode):
+                if m != "000000" and m not in REGULAR_MODES:  # 000000 = 새로 만들거나 지운 쪽
+                    raise Fail("기록 커밋: %s 의 %s 는 보통 파일이 아니다(모드 %s — 서브모듈·심링크 등)" % (full, new, m))
         if bad:
             raise Fail("기록 커밋: %s 가 작업 기록 밖의 파일을 바꿨다: %s" % (full, ", ".join(bad)))
         res[full] = files
@@ -415,7 +469,9 @@ def build_commit(repo, n, full, data):
         letter, old_path, _, old_mode, new_mode = by_new[path]
         file_kind(letter, old_mode, new_mode, fw)
         st = stats[path]
-        binary = st is None
+        old_b = b"" if letter == "A" else blob_bytes(repo, parent, old_path)
+        new_b = b"" if letter == "D" else blob_bytes(repo, full, path)
+        binary = is_binary(old_b, new_b)
         info = {"letter": letter, "old_path": old_path, "old_mode": old_mode, "new_mode": new_mode,
                 "binary": binary, "stat": st, "empty": False, "no_lines": False}
         # 상태별 칸
@@ -438,7 +494,8 @@ def build_commit(repo, n, full, data):
             raise Fail("%s: chunks는 목록" % fw)
         chunk_html = []
         if binary:
-            need(f, "binary_note", list, fw)
+            if not isinstance(f.get("binary_note"), list):
+                raise Fail("%s: 바이너리 파일(옛·새 내용에 NUL 바이트가 있거나 UTF-8 이 아님) — 'binary_note' 칸이 있어야 한다" % fw)
             if chunks:
                 raise Fail("%s: 바이너리 파일에는 덩어리를 두지 않는다" % fw)
             file_html.append(render_file(fi, f, fw, info, chunk_html))
@@ -447,16 +504,16 @@ def build_commit(repo, n, full, data):
         forbid(f, ("binary_note",), fw, "바이너리가 아닌 파일")
 
         rows = full_diff_rows(repo, parent, full, old_path, path, fw)
-        old_text = "" if letter == "A" else blob_text(repo, parent, old_path, fw + " (옛 파일)")
-        new_text = "" if letter == "D" else blob_text(repo, full, path, fw + " (새 파일)")
+        old_text, new_text = old_b.decode("utf-8"), new_b.decode("utf-8")  # is_binary가 풀림을 확인했다
         if rows is None:
             # 덩어리 없는 diff — 내용이 같은 이름 바꿈(R100) · 권한만 바뀜 · 빈 파일 추가·삭제
             if old_text != new_text:
                 raise Fail("%s: diff에 덩어리가 없는데 옛 파일과 새 파일이 다르다" % fw)
-            if st != (0, 0):
+            if st not in (None, (0, 0)):
                 raise Fail("%s: diff 줄 수(+0 −0)가 numstat(+%d −%d)과 다르다" % (fw, st[0], st[1]))
             if chunks:
                 raise Fail("%s: 바뀐 줄이 없는 파일에는 덩어리를 두지 않는다" % fw)
+            st = info["stat"] = (0, 0)
             if letter in "AD" and old_text == "" and new_text == "":
                 info["empty"] = True
             info["no_lines"] = True
@@ -470,6 +527,8 @@ def build_commit(repo, n, full, data):
             raise Fail("%s: diff로 다시 짠 옛 파일이 git 원문과 다르다" % fw)
         adds = [r for r in rows if r.tag == "+"]
         dels = [r for r in rows if r.tag == "-"]
+        if st is None:  # git이 줄 수를 내지 않은 글 파일 — 원문 대조를 통과한 diff 줄로 센다
+            st = info["stat"] = (len(adds), len(dels))
         if (len(adds), len(dels)) != st:
             raise Fail("%s: diff 줄 수(+%d −%d)가 numstat(+%d −%d)과 다르다" % (fw, len(adds), len(dels), st[0], st[1]))
         total_add += len(adds)
@@ -749,12 +808,15 @@ def cov_line(cov):
         "ok" if ok else "bad", sa, ta, sd, td, "— 통과" if ok else "— 실패")
 
 
-def commit_page(target, c, n_read, prev, nxt):
+def commit_page(target, c, n_read, prev, nxt, check):
     d = c["data"]
-    nav = '<nav class="pn"><a href="index.html">목차</a>%s%s</nav>' % (
+    nav = '<nav class="pn">%s%s%s</nav>' % (
+        "" if check else '<a href="index.html">목차</a>',  # 확인용(check/)에는 목차가 없다
         ' · <a href="c%d.html">← c%d</a>' % (prev, prev) if prev else "",
         ' · <a href="c%d.html">c%d →</a>' % (nxt, nxt) if nxt else "")
     b = [nav]
+    if check:
+        b.append('<p class="check">확인용 — ONLY로 만든 장, 완성 페이지 아님. 사용자와 읽는 페이지는 ONLY 없이 만든다.</p>')
     b.append('<p class="kicker">%s · 커밋 %d/%d · <code>%s</code></p>' % (esc(target["label"]), c["n"], n_read, esc(c["full"])))
     b.append("<h1>%s</h1>" % esc(c["subject"]))
     b.append(cov_line(c["cov"]))
@@ -805,7 +867,7 @@ def index_page(repo, rv, target, base, head, chain, merges, records, read, built
             b.append('<li><a href="c%d.html"><code>%s</code> %s</a><br><span class="muted">%s</span><br><span class="muted">파일 %d개 · +%d −%d · 덩어리 %d · 리뷰 의견 %d</span></li>'
                      % (c["n"], esc(full), esc(subject), fmt(c["data"]["gist"]), len(c["file_list"]), sa, sd, c["chunks"], c["reviews"]))
         elif full in merges:
-            b.append('<li><code>%s</code> %s<br><span class="muted">합침 커밋 — %s · 도구가 <code>--cc</code>로 스스로 만든 줄이 없음을 확인</span></li>'
+            b.append('<li><code>%s</code> %s<br><span class="muted">합침 커밋 — %s · 도구가 두 부모를 <code>git merge-tree</code>로 다시 합쳐 트리가 같음(스스로 만든 줄 없음)을 확인</span></li>'
                      % (esc(full), esc(subject), fmt(merges[full])))
         else:
             lis = []
@@ -842,8 +904,17 @@ def index_page(repo, rv, target, base, head, chain, merges, records, read, built
             b.append('<p class="muted">범위에 합침 커밋이 있어 base→head 전체 diff 합계를 내지 않는다 — 합침이 끌어온 변경이 섞인다.</p>')
         else:
             ns = numstat(repo, base, head)
-            ta = sum(v[0] for v in ns.values() if v is not None)
-            td = sum(v[1] for v in ns.values() if v is not None)
+            ta = td = 0
+            for _, old, new, old_mode, new_mode in changed_files(repo, base, head):
+                if is_binary(b"" if old_mode == "000000" else blob_bytes(repo, base, old),
+                             b"" if new_mode == "000000" else blob_bytes(repo, head, new)):
+                    continue
+                st = ns[new]
+                if st is None:  # git이 줄 수를 내지 않은 글 파일 — diff 줄로 센다
+                    rows = full_diff_rows(repo, base, head, old, new, "범위 전체 " + new) or []
+                    st = (sum(1 for r in rows if r.tag == "+"), sum(1 for r in rows if r.tag == "-"))
+                ta += st[0]
+                td += st[1]
             sa = sum(c["cov"]["add"][1] for c in read)
             sd = sum(c["cov"]["del"][1] for c in read)
             b.append("<p class=\"muted\">범위 전체(base→head) diff는 +%d −%d(바이너리 뺌). 커밋별 합은 +%d −%d — 뒤 커밋이 앞 커밋에서 더한 줄을 다시 고치면 커밋별 합이 더 크다. 최종 diff의 줄은 모두 어느 커밋의 줄이므로, 커밋별 검사가 통과하면 최종 diff도 빠짐없이 실린 것이다.</p>"
@@ -858,6 +929,36 @@ def index_page(repo, rv, target, base, head, chain, merges, records, read, built
 
 
 # ---------------------------------------------------------------- 실행
+
+def write_pages(dest, pages, drop_stale):
+    """모든 파일을 임시 이름으로 다 쓴 뒤 차례로 바꾼다. 실패하면 임시 파일을 지우고 Fail."""
+    for name in pages:
+        p = os.path.join(dest, name)
+        if os.path.lexists(p) and not os.path.islink(p) and not os.path.isfile(p):
+            raise Fail("%s: 보통 파일이 아닌 것이 이미 있다 — 아무것도 쓰지 않는다" % p)
+    tmps = {}
+    try:
+        for name, text in pages.items():
+            fd, tmps[name] = tempfile.mkstemp(prefix=".%s." % name, suffix=".tmp", dir=dest)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        # 단순화: 바꾸는 도중(os.replace)의 실패는 앞서 바꾼 파일을 되돌리지 않는다, 그런 실패가 실제로 생기면 바꾸기 전 원본을 남겨 되돌린다.
+        for name in pages:
+            os.replace(tmps.pop(name), os.path.join(dest, name))
+        if drop_stale:  # 장 수가 줄어 남은 옛 장
+            for f in os.listdir(dest):
+                p = os.path.join(dest, f)
+                if re.match(r"^c[0-9]+\.html$", f) and f not in pages and os.path.isfile(p):
+                    os.remove(p)
+    except OSError as e:
+        raise Fail("페이지를 쓰지 못했다: %s" % e)
+    finally:
+        for tmp in tmps.values():
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
 
 def run(repo_arg, out):
     data_dir = os.path.join(out, "data")
@@ -908,7 +1009,7 @@ def run(repo_arg, out):
     for i, c in enumerate(read):
         prev = read[i - 1]["n"] if i > 0 else None
         nxt = read[i + 1]["n"] if i + 1 < len(read) else None
-        pages["c%d.html" % c["n"]] = commit_page(target, c, len(to_read), prev, nxt)
+        pages["c%d.html" % c["n"]] = commit_page(target, c, len(to_read), prev, nxt, only is not None)
     if only is None:
         built = dict((c["full"], c) for c in read)
         pages["index.html"] = index_page(repo, rv, target, base, head, chain, merges, records, read, built)
@@ -918,19 +1019,28 @@ def run(repo_arg, out):
             raise Fail("%s: 표(<table)가 들어 있다" % name)
     pages["style.css"] = css
 
-    # 모든 검사를 통과했다 — 이제부터 쓴다
-    for name, text in pages.items():
-        tmp = os.path.join(out, name + ".tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        os.replace(tmp, os.path.join(out, name))
+    # 모든 검사를 통과했다 — 이제부터 쓴다. ONLY는 check/ 아래에만 쓴다.
+    if only is None:
+        write_pages(out, pages, drop_stale=True)
+    else:
+        check = os.path.join(out, "check")
+        if os.path.lexists(check) and not os.path.isdir(check):
+            raise Fail("%s: 폴더가 아닌 것이 이미 있다 — 쓰지 않는다" % check)
+        made = not os.path.exists(check)
+        os.makedirs(check, exist_ok=True)
+        try:
+            write_pages(check, pages, drop_stale=False)
+        except Fail:
+            if made:
+                os.rmdir(check)
+            raise
     lines = []
     for c in read:
         (sa, ta), (sd, td) = c["cov"]["add"], c["cov"]["del"]
         lines.append("c%d %s  추가 %d/%d · 삭제 %d/%d · 덩어리 %d · 의견 %d" % (c["n"], c["full"], sa, ta, sd, td, c["chunks"], c["reviews"]))
     for m in chain:
         if m in merges:
-            lines.append("합침 %s: 스스로 만든 줄 없음(--cc)" % m)
+            lines.append("합침 %s: 두 부모를 다시 합친 트리와 같음 — 스스로 만든 줄 없음(merge-tree)" % m)
     sa = sum(c["cov"]["add"][0] for c in read)
     ta = sum(c["cov"]["add"][1] for c in read)
     sd = sum(c["cov"]["del"][0] for c in read)
@@ -943,7 +1053,7 @@ def run(repo_arg, out):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 3 or sys.argv[1] == "":
         print(__doc__, file=sys.stderr)
         return 2
     try:
