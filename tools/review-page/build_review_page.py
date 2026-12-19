@@ -412,7 +412,7 @@ def is_record_path(path, prefix):
     if rest in ("plans/NEXT.md", "measurement-log.md"):
         return True
     parts = rest.split("/")
-    if len(parts) < 4 or parts[0] != "plans" or "" in parts:
+    if len(parts) < 4 or parts[0] != "plans" or {"", ".", ".."} & set(parts):
         return False
     # 작업 폴더의 기록 파일, 또는 작업 폴더의 review/ 아래(깊이 무관) 함께 읽은 페이지
     return (len(parts) == 4 and parts[3] in RECORD_NAMES) or (len(parts) >= 5 and parts[3] == "review")
@@ -1092,7 +1092,7 @@ def run(repo_arg, out):
     lines.append("추가 %d/%d · 삭제 %d/%d · 기록 커밋 %d" % (sa, ta, sd, td, len(records)))
     bins = binary_files(read)
     if bins:
-        lines.append("바이너리로 처리해 줄로 보이지 않은 파일 %d개: %s" % (len(bins), " · ".join("c%d %s" % (n, p) for n, _, p in bins)))
+        lines.append("바이너리로 처리해 줄로 보이지 않은 파일 %d개: %s" % (len(bins), " · ".join("c%d %s" % (n, esc(p, plain=True)) for n, _, p in bins)))
     if only is not None:
         lines.append("확인용 — 완성 페이지 아님")
     print("\n".join(lines))
