@@ -19,17 +19,17 @@
 ### 인터뷰 → 명세서 (진입 게이트)
 
 - 요구사항 수신 → **새 작업 폴더의 `log.md`를 먼저 만든다**(Write 도구로 — 질문·답이 그 폴더 `decisions.md`에 남게 — 생성 = 아래 등록) → **전수 질문**(많아도 좋다 — 사전 코드 탐색은 워커 위임 가능하나 **질문·답변·명세 작성은 메인이 직접**. 묻는 것은 답에 따라 사용자가 받는 결과나 되돌리는 비용이 달라지는 것이고, 요청보다 작은 안이 있으면 그 안도 분기로 함께 묻는다. 그 밖의 것(답이 하나뿐이거나, 메인이 근거를 대고 정할 수 있고 나중에 바꾸기 쉬운 것)은 메인이 정해 명세의 "기본으로 정한 것"에 적고 합의 때 한꺼번에 보인다(합의 뒤에 생긴 결정은 log "진행 중 결정"). 검증 강도·리뷰 횟수를 낮추는 것은 늘 묻는다) → 사용자 전부 응답(자유 서술 포함) → `requirement-spec.md` 작성(`templates/requirement-spec.md`).
-- **필수 6칸**: ①목표·대상 ②경계·불변식 ③기준소스 ④금지영역 ⑤검증 방법 ⑥stakes(§3) — **한 칸이라도 비면 아직 L0**. "일단 구현하면서 정하자" 금지 — 모호하면 AskUserQuestion. + 자율성(auto/lazy) + **load-bearing 가정 1~2개**(예측형 실패모드 나열은 하지 않는다 — 날조 방지, 2개월 실측).
+- **필수 6칸**: ①목표·대상 ②경계·불변식 ③기준소스 ④금지영역 ⑤검증 방법 ⑥stakes(§3) — **한 칸이라도 비면 아직 L0**. "일단 구현하면서 정하자" 금지 — 모호하면 AskUserQuestion. + 자율성(auto/lazy/review) + **load-bearing 가정 1~2개**(예측형 실패모드 나열은 하지 않는다 — 날조 방지, 2개월 실측).
 - 사용자가 이미 명시한 칸은 재질문하지 않는다. 자명한 작업은 칸당 1행 축약.
 
 ### 게이트 상태 전이 (훅 계약 — 상태파일 `.claude/lazymode/<session_id>`, SCHEMA=5)
 
 ```
-정상: 새 작업 폴더에 log.md 생성(**Write 도구로** — 등록 → UNSET) → 인터뷰 ─(명세 합의 → set-state 기록)→ SPEC=1 ─(auto/lazy 2택)→ MODE ─→ L1 허용
+정상: 새 작업 폴더에 log.md 생성(**Write 도구로** — 등록 → UNSET) → 인터뷰 ─(명세 합의 → set-state 기록)→ SPEC=1 ─(auto/lazy/review 3택)→ MODE ─→ L1 허용
 긴급: 새 작업 폴더에 log.md 생성(**Write 도구로** — 훅 관측 경로·등록 발동) → 긴급 확인 → set-state가 MODE=auto·SPEC=1·DEBT=1 동시 기록 → L1
 ```
 
-- 키: `MODE ∈ {UNSET,auto,lazy}` · `SPEC` · `DEBT` · `PENDING_GATE`(lazy) · `TASK_PATH`(지금 작업) · `PARKED`(보관). **기록 주체 = set-state 스크립트만** — 상태파일 Edit/Write는 하드 거부(자가 우회 차단). 쓰기 = temp+mv 원자 교체·flock·grep 파서. 구 스키마·구 모드값 = 손상 → quarantine → 재질문.
+- 키: `MODE ∈ {UNSET,auto,lazy,review}` · `SPEC` · `DEBT` · `PENDING_GATE`(lazy) · `TASK_PATH`(지금 작업) · `PARKED`(보관). **기록 주체 = set-state 스크립트만** — 상태파일 Edit/Write는 하드 거부(자가 우회 차단). 쓰기 = temp+mv 원자 교체·flock·grep 파서. 구 스키마·구 모드값 = 손상 → quarantine → 재질문.
 - gate-guard: **SPEC=0 또는 MODE=UNSET이면 L1 쓰기 차단**. 기록 실패 시 차단 유지(fail-open 금지). reinject가 매 턴 모드·DEBT 1줄 재주입(요약 후 일관성).
 - **등록**: 새 작업 폴더의 requirement-spec.md **또는 log.md** 생성 = 그 폴더가 지금 작업(SPEC=0·MODE=UNSET부터), 앞 작업은 보관, **DEBT는 세션 공통**. 전환 `task-switch`(승인 창 — 합의를 만들지 않는다) · 끝난 작업 `task-close`. 기준 = `writing/work-records.md`.
 - **재합의(절차 규칙)**: 승인된 명세의 목표·불변식·범위 변경은 사용자 재합의. **한계**: 새 작업 폴더 문서를 만들지 않거나 합의된 다른 작업으로 바꿔 그 SPEC=1을 타면 명세 재합의·긴급 확인·DEBT 기록이 전부 우회된다 — 훅이 task 경계를 관측 불가한 고유 한계이므로, **새 작업은 반드시 spec 또는 log 생성부터**(절차 규칙 — v3보다 우회 폭이 넓어 준수 의무가 강함).
@@ -44,11 +44,12 @@
 - 진입 확인 + 불가역 데이터 작업 포함 여부 턱 1회(위 긴급 전이). **스모크는 즉시**, 생략한 검증·리뷰·문서는 **빚**: `DEBT=1` + log.md `## 생략한 검증`이 정본.
 - **빚 미해소 시 "작업 완료" 선언 금지 · 차기 L1 진입 시 빚 우선**(절차 — 재주입이 상기). 해소 = 전항 해소를 사용자 확인 후 set-state로 DEBT=0.
 
-### 자율성 (모드 — 작업 폴더마다 2택, 권장 기본 auto)
+### 자율성 (모드 — 작업 폴더마다 3택, 권장 기본 auto)
 
 - **auto**: 명세 합의 후 Claude 자율 실행 (검증·리뷰는 §4~5 stakes 비례 — 자율 ≠ 검증 생략).
-- **lazy**: 매 diff 사용자 이해 게이트(PENDING_GATE — `implementation-lazymode.md`). 학습·OSS 기여용.
-- 리팩토링 작업 착수 시 `refactoring.md`의 고정 순서(보존 동작 합의 → 특성테스트 baseline green **선행** → 소단위 green → 계약 표면 diff 0)를 따른다 — 모드 아닌 절차 지식(JIT).
+- **lazy**: 매 diff 사용자 이해 게이트(PENDING_GATE). 학습·OSS 기여용.
+- **review**: task를 닫을 때마다 변경을 사용자와 함께 읽는다 — 통과 기록 전 L1 차단.
+- 리팩토링 작업 착수 시 `refactoring.md`의 고정 순서를 따른다 — 모드 아닌 절차 지식(JIT).
 - 모드 전환은 사용자 지시로만. 외부 발행·불가역 승인·§4.3 안전선은 모드 무관.
 
 ## 2. 증거 기준
@@ -130,6 +131,7 @@
 | `playbooks/reading-test.md` | 규칙 문서(정의 = `writing/rule-docs.md`)를 고친 작업을 검증할 때 · 정책 문서 지적을 재현할 때 |
 | `playbooks/refactoring.md` | 리팩토링 작업 착수 시 (고정 순서 자기완결) |
 | `playbooks/implementation-lazymode.md` | 모드 lazy |
+| `playbooks/review-with-user.md` | 모드 review · PR을 함께 읽을 때 |
 | `playbooks/open-source.md` | 외부 OSS 기여·PR |
 | `playbooks/design-taste.md` | 리뷰 설계 렌즈·리팩토링 그룹핑 대화·새 파일 구조/이름 설계 |
 | `playbooks/issue-archive.md` | L1 사이클 마감(검증 완료 후) — CS 이슈 아카이브 |
