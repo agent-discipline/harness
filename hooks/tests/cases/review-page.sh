@@ -857,7 +857,8 @@ test_rp_15a_old_lines_chunks_cover_a_long_deleted_block_in_modified_file() { # (
 test_rp_15b_missing_old_lines_chunk_reports_unshown_deleted_lines() { # (b)
   rp_setup
   rp15_commit
-  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 4 48 del-1)" "$(rp15_chunk lines 5 7 t-1)"
+  # 뒤쪽 lines 덩어리도 둔다면 남은 지운 줄이 그 덩어리에 붙어 실린다(계약대로 통과) — 붙을 덩어리가 없어야 안 실린 줄이다.
+  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 4 48 del-1)"
   rp15_fails rp15b
   assert_stderr_match "$RP_W_LOST" rp15b-lost-word
   assert_stderr_match 'del-74' rp15b-line-text
