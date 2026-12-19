@@ -438,7 +438,7 @@ def build_commit(repo, n, full, data):
             raise Fail("%s: chunks는 목록" % fw)
         chunk_html = []
         if binary:
-            need_text(f, "binary_note", fw)
+            need(f, "binary_note", list, fw)
             if chunks:
                 raise Fail("%s: 바이너리 파일에는 덩어리를 두지 않는다" % fw)
             file_html.append(render_file(fi, f, fw, info, chunk_html))
@@ -476,10 +476,6 @@ def build_commit(repo, n, full, data):
         total_del += len(dels)
         new_lines = [r.text for r in rows if r.tag != "-"]
         old_lines = [r.text for r in rows if r.tag != "+"]
-        # 새 쪽이 비면(지운 파일·내용을 모두 지운 파일) 덩어리는 옛 파일의 줄 번호(old_lines)로 가리킨다.
-        old_side = letter == "D" or not new_lines
-        key, other_key = ("old_lines", "lines") if old_side else ("lines", "old_lines")
-        side_lines = old_lines if old_side else new_lines
         anchor = {}
         last_new = 0
         for idx, r in enumerate(rows):
@@ -487,46 +483,79 @@ def build_commit(repo, n, full, data):
                 last_new = r.new
             if r.tag == "-":
                 anchor[idx] = last_new
-        n_side = len(side_lines)
+        n_new = len(new_lines)
 
-        prev_end = 0
-        covered_add, covered_del = set(), set()
+        # 1차: 덩어리마다 가리키는 쪽과 범위를 검사한다. 덩어리는 lines(새 파일 줄) 또는
+        # old_lines(옛 파일 줄 — 이 커밋이 지운 줄만)를 가리킨다. old_lines가 실은 지운 줄은 lines 덩어리에 다시 붙이지 않는다.
+        spans = []
+        old_taken = set()
+        prev_new = prev_old = 0
         for ci, c in enumerate(chunks):
             cw = "%s chunks[%d]" % (fw, ci)
             if not isinstance(c, dict):
                 raise Fail("%s: 덩어리는 객체" % cw)
-            forbid(c, (other_key,), cw, "이 파일의 덩어리(%s로 가리킨다)" % key)
+            if ("lines" in c) == ("old_lines" in c):
+                raise Fail("%s: 덩어리는 lines와 old_lines 가운데 하나만 가진다" % cw)
+            key = "lines" if "lines" in c else "old_lines"
+            if letter == "D" and key == "lines":
+                raise Fail("%s: 지운 파일의 덩어리는 old_lines로 가리킨다" % cw)
+            if letter == "A" and key == "old_lines":
+                raise Fail("%s: 새 파일의 덩어리는 lines로 가리킨다" % cw)
+            side_lines = new_lines if key == "lines" else old_lines
             lines = need(c, key, list, cw)
             if len(lines) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in lines):
                 raise Fail("%s: %s는 [시작, 끝] 정수 두 개" % (cw, key))
             a, b = lines
-            if not (1 <= a <= b <= n_side):
-                raise Fail("%s: 줄 범위 %d-%d 가 파일(1-%d) 밖이다" % (cw, a, b, n_side))
-            if a <= prev_end:
+            if not (1 <= a <= b <= len(side_lines)):
+                raise Fail("%s: %s 줄 범위 %d-%d 가 파일(1-%d) 밖이다" % (cw, key, a, b, len(side_lines)))
+            if a <= (prev_new if key == "lines" else prev_old):
                 raise Fail("%s: 앞 덩어리와 겹치거나 순서가 거꾸로다" % cw)
-            prev_end = b
+            if key == "lines":
+                prev_new = b
+            else:
+                prev_old = b
+                kept = [r.old for r in rows if r.tag == " " and a <= r.old <= b]
+                if kept:
+                    raise Fail("%s: old_lines 덩어리에 이 커밋이 지우지 않은 옛 줄이 들었다(옛 %s번) — old_lines는 지운 줄만 가리킨다"
+                               % (cw, ", ".join(str(x) for x in kept)))
+                old_taken.update(range(a, b + 1))
             starts = need(c, "starts", str, cw)
             first = side_lines[a - 1]
             if (starts.strip() == "" and first.strip() != "") or starts.strip() not in first:
-                raise Fail("%s: %d번 줄에 '%s'가 없다 — 실제: '%s'" % (cw, a, starts, first.strip()))
+                raise Fail("%s: %s %d번 줄에 '%s'가 없다 — 실제: '%s'" % (cw, key, a, starts, first.strip()))
+            spans.append((key, a, b))
+
+        # 2차: 덩어리마다 실을 줄을 고르고, 덩어리 차례(= 페이지 차례)가 diff의 차례와 맞는지 본다.
+        covered_add, covered_del = set(), set()
+        last_idx = -1
+        for ci, c in enumerate(chunks):
+            cw = "%s chunks[%d]" % (fw, ci)
+            key, a, b = spans[ci]
             sel = []
+            idxs = []
             for idx, r in enumerate(rows):
-                if old_side:
-                    if r.old is not None and a <= r.old <= b:
-                        sel.append(r)
-                        if r.tag == "-":
-                            covered_del.add(r.old)
+                take = False
+                if key == "old_lines":
+                    take = r.old is not None and a <= r.old <= b
                 elif r.tag == "-":
                     p = anchor[idx]
-                    if a - 1 <= p <= b - 1 or (b == n_side and p == b):
-                        sel.append(r)
-                        covered_del.add(r.old)
-                elif a <= r.new <= b:
+                    take = r.old not in old_taken and (a - 1 <= p <= b - 1 or (b == n_new and p == b))
+                else:
+                    take = a <= r.new <= b
+                if take:
                     sel.append(r)
+                    idxs.append(idx)
                     if r.tag == "+":
                         covered_add.add(r.new)
+                    elif r.tag == "-":
+                        covered_del.add(r.old)
+            if idxs and idxs[0] <= last_idx:
+                raise Fail("%s: 덩어리 차례가 diff의 차례와 맞지 않는다 — old_lines 덩어리는 그 삭제가 일어난 자리(앞뒤 lines 덩어리 사이)에 둔다" % cw)
+            if idxs:
+                last_idx = idxs[-1]
             if len(sel) > MAX_ROWS:
-                raise Fail("%s: 덩어리가 %d줄 — 뜻 단위로 더 끊는다(안전 상한 %d)" % (cw, len(sel), MAX_ROWS))
+                raise Fail("%s: 덩어리가 %d줄 — 뜻 단위로 더 끊는다(안전 상한 %d). 지운 줄이 길면 그 줄을 old_lines 덩어리로 나눈다"
+                           % (cw, len(sel), MAX_ROWS))
             need_text(c, "title", cw)
             fold = c.get("fold", False)
             if not isinstance(fold, bool):
@@ -543,8 +572,8 @@ def build_commit(repo, n, full, data):
             if not fold:
                 chunk_count += 1
                 review_count += len(review)
-            shown_path = old_path if old_side else path
-            loc = "%s:%d-%d%s" % (shown_path, a, b, " (옛 파일)" if old_side else "")
+            on_old = key == "old_lines"
+            loc = "%s:%d-%d%s" % (old_path if on_old else path, a, b, " (옛 파일)" if on_old else "")
             for r_ in review:
                 open_reviews.append((loc, r_, "c%d.html#%s" % (n, chunk_id(fi, ci))))
             chunk_html.append(render_chunk(fi, ci, c, fold, loc, sel, what, why, review, talk, has_change))
@@ -656,7 +685,7 @@ def render_file(fi, f, fw, info, chunk_html):
     else:
         out.append("<dt>이 파일에서 바뀐 것 · 정말 필요한가</dt><dd>%s</dd>" % bullets(str_list(f, "why_change", fw)))
     if info["binary"]:
-        out.append("<dt>바이너리 — 무엇이 왜 바뀌었나</dt><dd><p>%s</p></dd>" % fmt(f["binary_note"]))
+        out.append("<dt>바이너리 — 무엇이 왜 바뀌었나</dt><dd>%s</dd>" % bullets(str_list(f, "binary_note", fw)))
     imports = f.get("imports", [])
     if not isinstance(imports, list):
         raise Fail("%s: imports는 목록" % fw)
