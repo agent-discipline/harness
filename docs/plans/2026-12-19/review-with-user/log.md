@@ -229,6 +229,12 @@
 - 확인 못 한 것: 마지막 반영(`81440bd`~`aa2be50`)은 독립 재점검 없이 메인 회수 확인까지(리뷰 상한 3회 + 재점검 1회를 다 씀). stdout 바이너리 줄의 경로에 `&`·`<`가 있으면 `&amp;` 꼴로 나감(워커 보고). 대소문자를 가리는 파일 시스템·Linux. 승인 창·워커에게 보이는 훅 문구·브라우저 렌더(task 05).
 - 남은 일: 배포 여부를 사용자에게 → 배포·smoke → 실제 사용 확인.
 
+### 2026-12-19 17:42 — 배포(사용자 확인 "진행하자"), smoke 통과
+
+- 결과: `deploy.sh` @ `32cef1b`(브랜치 `feat/review-with-user`), 17:32~17:42, exit 0. smoke 통과(실패 9건이 알려진 목록 안), diff 0 검증. 백업 `~/.claude/.deploy-backup-96746`.
+- 결과(메인 확인): 배포본의 `tools/`·`playbooks/review-with-user.md`·`core.md`·`hooks/gate-guard.sh`가 저장소와 같음. 배포본 도구를 인자 없이 부르면 사용법 오류.
+- 남은 일: 실제 사용 확인(작은 작업을 review 방식으로 — 새 작업 폴더, 사용자가 방식을 고름) → 마감.
+
 ## 진행 중 결정
 
 | 시각 | task | 결정 | 왜 묻지 않았나 | 뒤 task가 기대나 |
@@ -263,7 +269,7 @@
 | T04 | 명세 D1 | 새 playbook(함께 읽는 리뷰 — PR과 task 공통 절차, review 방식 절차), core.md는 15,404자 안에서 가리키는 줄만, 0.3 방어선 유지 | `playbooks/review-with-user.md`(63줄) · `src/core.md`(15,402자) · `a124121`~`aa2be50` | 닫음 |
 | T04 | 명세 D2 · M4 · M6 | 규칙 문서에 이름 없음, 통과 기준 둘을 명세 양식 7절에, 훅이 못 보는 것을 절차 규칙으로 밝힘 | `templates/requirement-spec.md` 7절 · `playbooks/review-with-user.md` · README 한계 절 · `a124121` | 닫음 |
 | T04 | 명세 5절 | 규칙 문서 읽기 시험 | 읽기 시험 A·B·C(log 12:16 무렵·12:50) | 닫음 |
-| T05 | 명세 5절 | dry-run → 배포(사용자 확인) → 새 세션 smoke | | 열림 |
+| T05 | 명세 5절 | dry-run → 배포(사용자 확인) → 새 세션 smoke | dry-run log 16:33 · 배포·smoke log 17:42(`32cef1b`) | 닫음 |
 | T05 | 명세 5절 실제 사용 확인 | 작은 작업을 review 방식으로 돌려 task 끝에서 막히고, 함께 읽고, 통과 뒤 풀리는 것을 사용자와 본다(실제 범위 페이지 생성의 메인 실행 포함) | | 열림 |
 
 ## 리뷰 ledger
