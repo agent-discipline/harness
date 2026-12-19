@@ -421,6 +421,7 @@ test_rv_10_closed_task_without_pass_blocks_l1() { # [M3] review + T01 모두 닫
   rv_review_case wait
   rv_l1
   rv_assert_wait_block T01 "$RV_A" rv10
+  rv_err_has '줄을 더하거나 빼거나 차례를 바꿔도 다시 읽는다' rv10-reread-wording
 }
 
 test_rv_11_review_pass_unblocks_l1() { # [M3] set-state review-pass T01 → 통과 줄(지문 = 그 task 줄) 기록 · 출력 · 그 뒤 L1 exit 0
