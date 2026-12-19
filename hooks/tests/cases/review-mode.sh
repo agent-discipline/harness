@@ -685,7 +685,7 @@ test_rv_40_task_switch_contract_by_case() { # [D-03 · M5] task-switch(지금 �
     rv_ss task-switch "$b" "$STATE"
     case "$cs" in
       undecidable) rv_assert_reject rv40-1; rv_err_has '판정할 수 없다' rv40-1-reason ;;
-      nolog)       rv_assert_reject rv40-2-nolog; rv_err_has '되돌아가' rv40-2-nolog-way-back; rv_err_has '새 작업 폴더에 log.md' rv40-2-nolog-way-new ;;
+      nolog)       rv_assert_reject rv40-2-nolog; rv_err_has '되돌아' rv40-2-nolog-way-back; rv_err_has '새 작업 폴더에 log.md' rv40-2-nolog-way-new ;;
       nomark)      rv_assert_reject rv40-2-nomark; rv_err_has '요구 대조 절' rv40-2-nomark-reason ;;
       wait)        rv_assert_reject rv40-3; rv_err_has '함께 읽기 대기' rv40-3-reason
                    rv_ss review-pass T01 "$STATE"; rv_exit 0 rv40-3-pass
