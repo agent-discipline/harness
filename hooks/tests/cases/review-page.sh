@@ -593,7 +593,41 @@ test_rp_09g_non_utf8_content_fails_without_traceback() { # ⑦ 조용히 바꾸�
   rp_run
   rp_assert_fail rp09g
   assert_stderr_match "$RP_W_NOT_UTF8" rp09g-utf8-word
+  assert_stderr_match 'bad\.txt' rp09g-names-path
   rp_assert_no_pages rp09g-no-pages
+}
+
+test_rp_09i_non_utf8_without_nul_fails_even_with_binary_note() { # 바이너리 = NUL 이 있을 때만 — UTF-8 이 아닌 글은 binary_note 로 넘기지 못한다
+  rp_setup
+  printf 'new \307\321 line\nsecret = 1\n' > "$RP_REPO/enc.txt"
+  local c1; c1=$(rp_commit non-utf8-no-nul)
+  # 자료 확인: NUL 은 없고 UTF-8 로 풀리지 않는다
+  rp_git cat-file blob "$c1:enc.txt" | python3 -I -c '
+import sys
+b = sys.stdin.buffer.read()
+if b"\0" in b: sys.exit("nul")
+try:
+    b.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(0)
+sys.exit("utf8-ok")' || fail rp09i-fixture-no-nul-not-utf8
+  # ① binary_note 를 줌(덩어리 없음)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file BIN-A "$c1" enc.txt)"
+  rp_run
+  rp_assert_fail rp09i-note
+  assert_stderr_match "$RP_W_NOT_UTF8" rp09i-note-utf8-word
+  assert_stderr_match 'enc\.txt' rp09i-note-names-path
+  rp_assert_no_pages rp09i-note-no-pages
+  # ② binary_note 없이 덩어리로
+  rp_out out2
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" enc.txt)"
+  rp_run
+  rp_assert_fail rp09i-chunks
+  assert_stderr_match "$RP_W_NOT_UTF8" rp09i-chunks-utf8-word
+  assert_stderr_match 'enc\.txt' rp09i-chunks-names-path
+  rp_assert_no_pages rp09i-chunks-no-pages
 }
 
 test_rp_09h_textconv_and_external_diff_settings_do_not_change_result() { # ⑧ --no-ext-diff --no-textconv
@@ -1034,7 +1068,122 @@ test_rp_16c_clean_auto_merge_touching_the_same_file_passes() { # (c) feat 은 2�
   assert_file_contains "$RP_OUT/c1.html" 'feat-inserted' rp16c-feat-line-on-page
 }
 
-# ── rp_17 · 바이너리 판정은 내용으로 (NUL 이 있거나 UTF-8 이 아니면 바이너리) ──────────────
+# 합침 판정은 저장소 · 사용자의 속성과 merge 설정에 좌우되지 않는다 — `merge=ours` 속성 + 저장소 설정 `merge.ours.driver true` 로
+#   충돌 없이 trunk 의 변경을 버린 합침도 실패다.
+rp16_driver_drops_trunk_change() { # <committed|info> <assert-id> → RP16_F1 · RP16_X · RP16_BASE (지금 feat)
+  rp_put a.txt $'a-1\na-2\na-3\n'
+  if [ "$1" = committed ]; then rp_put .gitattributes $'a.txt merge=ours\n'; fi
+  rp_commit prep >/dev/null
+  if [ "$1" = info ]; then
+    mkdir -p "$RP_REPO/.git/info"
+    printf 'a.txt merge=ours\n' > "$RP_REPO/.git/info/attributes"
+    rp_git ls-files --error-unmatch .gitattributes >/dev/null 2>&1 && fail "$2-fixture-attributes-committed"
+  fi
+  rp_git config merge.ours.driver true
+  rp_git branch trunk
+  rp_git checkout -q -b feat
+  rp_put a.txt $'a-1\na-2\nfeat-3\n'
+  RP16_F1=$(rp_commit f1)
+  rp_git checkout -q trunk
+  rp_put a.txt $'trunk-1\na-2\na-3\n'
+  local t1; t1=$(rp_commit t1)
+  rp_git checkout -q feat
+  rp_git merge -q --no-edit trunk >/dev/null 2>&1 || fail "$2-fixture-merge-conflict"
+  RP16_X=$(rp_git rev-parse HEAD)
+  rp_git rev-parse -q --verify "$RP16_X^2" >/dev/null || fail "$2-fixture-not-merge"
+  rp_git check-attr merge -- a.txt | grep -q ': merge: ours$' || fail "$2-fixture-attr-active"
+  # 자료 확인: trunk 의 1행 변경이 합침 결과에서 버려졌다(feat 의 3행만 남음)
+  [ "$(rp_git show "$t1:a.txt" | sed -n 1p)" = "trunk-1" ] || fail "$2-fixture-trunk-line"
+  [ "$(rp_git show "$RP16_X:a.txt")" = $'a-1\na-2\nfeat-3' ] || { echo "  [dbg] merged=$(rp_git show "$RP16_X:a.txt" | tr '\n' '~')"; fail "$2-fixture-trunk-change-dropped"; }
+  RP16_BASE=$(rp_git merge-base trunk feat)
+  [ "$RP16_BASE" = "$t1" ] || fail "$2-fixture-base"
+}
+test_rp_16d_merge_driver_from_committed_gitattributes_dropping_base_change_fails() { # 장면 (a) — 커밋한 .gitattributes
+  rp_setup
+  rp_merge_tree_or_skip
+  rp16_driver_drops_trunk_change committed rp16d
+  rp_review "$RP16_BASE" "$RP16_X" "$RP16_F1 $RP16_X" "$(rp_merges "$RP16_X")"
+  rp_cjson 1 "$RP16_F1" "$(rp_file M "$RP16_F1" a.txt)"
+  rp_run
+  rp_assert_merge_fails rp16d
+}
+
+test_rp_16e_merge_driver_from_info_attributes_dropping_base_change_fails() { # 장면 (b) — .git/info/attributes(커밋 안 함)
+  rp_setup
+  rp_merge_tree_or_skip
+  rp16_driver_drops_trunk_change info rp16e
+  rp_review "$RP16_BASE" "$RP16_X" "$RP16_F1 $RP16_X" "$(rp_merges "$RP16_X")"
+  rp_cjson 1 "$RP16_F1" "$(rp_file M "$RP16_F1" a.txt)"
+  rp_run
+  rp_assert_merge_fails rp16e
+}
+
+rp16_clean_merge() { # rp_16c 와 같은 충돌 없는 합침 → RP16_F1 · RP16_X · RP16_BASE (지금 feat)
+  rp16_branches $'s-1\ns-2\ns-3\ns-4\ns-5\n'
+  rp_put shared.txt $'s-1\nfeat-inserted\ns-2\ns-3\ns-4\ns-5\n'
+  RP16_F1=$(rp_commit f1)
+  rp_git checkout -q trunk
+  rp_put shared.txt $'s-1\ns-2\ns-3\ns-4\ns-5\ntrunk-end\n'
+  local t1; t1=$(rp_commit t1)
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-edit trunk >/dev/null 2>&1 || fail rp16-clean-fixture-merge-conflict
+  RP16_X=$(rp_git rev-parse HEAD)
+  rp_git rev-parse -q --verify "$RP16_X^2" >/dev/null || fail rp16-clean-fixture-not-merge
+  rp_git show "$RP16_X:shared.txt" | grep -qx 'trunk-end' || fail rp16-clean-fixture-trunk-line
+  RP16_BASE=$(rp_git merge-base trunk feat)
+  [ "$RP16_BASE" = "$t1" ] || fail rp16-clean-fixture-base
+}
+test_rp_16f_clean_merge_in_repo_whose_object_path_has_colon_passes() { # 객체 폴더 경로의 `:`(GIT_ALTERNATE_OBJECT_DIRECTORIES 가름표)
+  rp_setup
+  RP_REPO="$SANDBOX/co:lon/repo"
+  mkdir -p "$RP_REPO"
+  git -C "$RP_REPO" init -q -b main
+  rp_put README.md $'colon repo\n'
+  rp_commit init >/dev/null
+  rp_merge_tree_or_skip
+  rp_git rev-parse --path-format=absolute --git-path objects | grep -q 'co:lon' || fail rp16f-fixture-colon-in-objects-path
+  rp16_clean_merge
+  rp_review "$RP16_BASE" "$RP16_X" "$RP16_F1 $RP16_X" "$(rp_merges "$RP16_X")"
+  rp_cjson 1 "$RP16_F1" "$(rp_file M "$RP16_F1" shared.txt)"
+  rp_run
+  rp_assert_ok rp16f 1 0
+  rp_assert_files rp16f-files index.html c1.html
+  assert_file_contains "$RP_OUT/c1.html" 'feat-inserted' rp16f-feat-line-on-page
+}
+
+rp_objects_list() { find "$RP_REPO/.git/objects" -type f | LC_ALL=C sort; }   # 대상 저장소 객체 폴더의 파일 목록
+test_rp_16g_merge_check_writes_no_objects_into_target_repo() { # 다시 합친 트리가 저장소에 없는 합침(-s ours)을 검사해도 객체가 늘지 않는다
+  rp_setup
+  rp_merge_tree_or_skip
+  rp16_branches $'s-1\ns-2\ns-3\n'
+  rp_put a.txt $'feat-a-1\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q trunk
+  rp_put shared.txt $'s-1\ns-2\ns-3\ntrunk-added\n'
+  local t1; t1=$(rp_commit t1)
+  rp_git checkout -q feat
+  rp_git merge -q -s ours --no-edit trunk >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_git rev-parse -q --verify "$x^2" >/dev/null || fail rp16g-fixture-not-merge
+  # 자료 확인: 두 부모를 다시 합치면 저장소에 없는 객체가 생긴다(사본에서 — 대상 저장소는 건드리지 않는다)
+  local copy="$SANDBOX/copy"
+  git clone -q --no-local "$RP_REPO" "$copy" >/dev/null 2>&1 || fail rp16g-fixture-clone
+  local cb ca
+  cb=$(find "$copy/.git/objects" -type f | wc -l | tr -d ' ')
+  git -C "$copy" merge-tree --write-tree "$f1" "$t1" >/dev/null 2>&1 || fail rp16g-fixture-copy-merge-tree
+  ca=$(find "$copy/.git/objects" -type f | wc -l | tr -d ' ')
+  [ "$ca" -gt "$cb" ] || { echo "  [dbg] copy objects $cb -> $ca"; fail rp16g-fixture-merge-tree-writes-objects; }
+  local before; before=$(rp_objects_list)
+  [ -n "$before" ] || fail rp16g-fixture-objects-listed
+  rp_review "$t1" "$x" "$f1 $x" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_run
+  rp_assert_merge_fails rp16g   # 합침 검사가 실제로 돌았다
+  local after; after=$(rp_objects_list)
+  [ "$after" = "$before" ] || { echo "  [dbg] 늘어난 객체: $(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | tr '\n' '~' | head -c 240)"; fail rp16g-no-new-objects; }
+}
+
+# ── rp_17 · 바이너리 판정은 내용으로 (옛 · 새 내용에 NUL 이 있을 때만 바이너리 — UTF-8 이 아닌 글은 rp_09g · rp_09i) ──
 rp17_binary_note_only() { # <c.json> — 그 파일 항목의 덩어리를 비우고 binary_note 만 둔다
   rp_jq_edit "$1" '.files[0] |= (.chunks = [] | .binary_note = ["git 이 바이너리로 보는 글 파일"])'
 }
@@ -1167,6 +1316,23 @@ test_rp_20_write_failure_leaves_no_tmp_and_old_pages_unchanged() { # c2.html 자
   [ "$(rp_cksums index.html c1.html)" = "$before" ] || { echo "  [dbg] after=$(rp_cksums index.html c1.html | tr '\n' '~')"; fail rp20-old-pages-same-bytes; }
 }
 
+test_rp_20b_failure_while_replacing_pages_leaves_no_tmp() { # 임시 파일은 다 쓴 뒤 바꾸는 도중(c2.html 을 바꾸지 못함)에 실패해도 남지 않는다
+  rp_setup
+  command -v chflags >/dev/null 2>&1 || skip_test no-chflags
+  rp18_two_commits
+  rp_jq_edit "$RP_OUT/data/c2.json" '.files[0].chunks[0].title = "바꾸다 실패할 새 제목"'   # c2.html 을 새로 써야 하게
+  # 잠근 파일은 sandbox 정리(rm -rf)도 막는다 — 실패로 끝나도 풀리게 정리 trap 을 덮어쓴다
+  trap 'chflags nouchg "$RP_OUT/c2.html" 2>/dev/null; chmod -R u+rwX "$SANDBOX" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
+  chflags uchg "$RP_OUT/c2.html"
+  if mv "$RP_OUT/c1.html" "$RP_OUT/c2.html" 2>/dev/null; then fail rp20b-fixture-locked-file-replaceable; fi   # 잠금이 바꾸기를 막는다
+  [ -s "$RP_OUT/c1.html" ] || fail rp20b-fixture-c1-kept
+  rp_run
+  local tmps; tmps=$(find "$RP_OUT" -name '*.tmp')
+  chflags nouchg "$RP_OUT/c2.html"
+  rp_assert_fail rp20b
+  [ -z "$tmps" ] || { echo "  [dbg] 남은 임시: $tmps"; fail rp20b-no-tmp-left; }
+}
+
 # ── rp_21 · 보이지 않는 글자 ─────────────────────────────────────────────────────
 test_rp_21_invisible_characters_are_shown_as_code_points() { # U+202E · U+200B · U+0001 — 날것은 없고 `U+XXXX` 글이 있다
   rp_setup
@@ -1183,6 +1349,59 @@ test_rp_21_invisible_characters_are_shown_as_code_points() { # U+202E · U+200B 
     assert_file_contains "$page" "U+$name" "rp21-shows-U+$name"
     if LC_ALL=C grep -qF -- "$raw" "$page"; then fail "rp21-no-raw-U+$name"; fi
   done
+}
+
+rp21_raw() { # <코드 포인트 16진> → 그 글자의 UTF-8 바이트
+  case $1 in
+    061C) printf '\330\234' ;; 2060) printf '\342\201\240' ;; 00AD) printf '\302\255' ;;
+    0085) printf '\302\205' ;; 2028) printf '\342\200\250' ;; 202E) printf '\342\200\256' ;;
+  esac
+}
+test_rp_21b_more_invisible_characters_in_code_lines_are_shown_as_code_points() { # U+061C · U+2060 · U+00AD · U+0085 · U+2028
+  rp_setup
+  local body='inv-head\n' name
+  for name in 061C 2060 00AD 0085 2028; do body="${body}mark-$name [$(rp21_raw "$name")] here\n"; done
+  printf "$body" > "$RP_REPO/inv2.txt"
+  local c1; c1=$(rp_commit invisible-more)
+  rp_fixture_numstat "$RP_BASE" "$c1" "6 0" rp21b-fixture   # 줄은 \n 으로만 — U+0085 · U+2028 은 줄을 가르지 않는다
+  for name in 061C 2060 00AD 0085 2028; do
+    rp_git cat-file blob "$c1:inv2.txt" | LC_ALL=C grep -qF -- "$(rp21_raw "$name")" || fail "rp21b-fixture-raw-U+$name"
+  done
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" inv2.txt)"
+  rp_run
+  rp_assert_ok rp21b 6 0
+  local page="$RP_OUT/c1.html"
+  for name in 061C 2060 00AD 0085 2028; do
+    grep -qE "mark-$name \\[[^]]*U\\+$name[^]]*\\] here" "$page" || fail "rp21b-shows-U+$name"
+    if LC_ALL=C grep -qF -- "$(rp21_raw "$name")" "$page"; then fail "rp21b-no-raw-U+$name"; fi
+  done
+}
+
+test_rp_21c_rlo_in_file_path_and_commit_subject_is_shown_as_code_point() { # U+202E 가 경로(1 장) · 커밋 제목(2 장 · 목차)에
+  rp_setup
+  local rlo; rlo=$(rp21_raw 202E)
+  local p="rlo-${rlo}-name.txt"
+  rp_put "$p" $'path-1\npath-2\n'
+  local c1; c1=$(rp_commit plain-subject)
+  rp_put subj.txt $'subj-1\n'
+  local c2; c2=$(rp_commit "subject ${rlo} reversed")
+  # 자료 확인: 경로와 제목에 날것 U+202E 가 들었다
+  rp_git diff --name-only -z "$RP_BASE" "$c1" | LC_ALL=C grep -qF -- "$rlo" || fail rp21c-fixture-path
+  rp_git log -1 --format=%s "$c2" | LC_ALL=C grep -qF -- "$rlo" || fail rp21c-fixture-subject
+  rp_review "$RP_BASE" "$c2" "$c1 $c2"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" "$p")"
+  rp_cjson 2 "$c2" "$(rp_file A "$c2" subj.txt)"
+  rp_run
+  rp_assert_ok rp21c 3 0
+  rp_assert_files rp21c-files index.html c1.html c2.html
+  local f
+  for f in index.html c1.html c2.html; do
+    if LC_ALL=C grep -qF -- "$rlo" "$RP_OUT/$f"; then fail "rp21c-no-raw-in-$f"; fi
+  done
+  grep -qE 'rlo-.{0,80}U\+202E.{0,80}-name\.txt' "$RP_OUT/c1.html" || fail rp21c-path-marker-c1
+  grep -qE 'subject .{0,80}U\+202E.{0,80} reversed' "$RP_OUT/c2.html" || fail rp21c-subject-marker-c2
+  grep -qE 'subject .{0,80}U\+202E.{0,80} reversed' "$RP_OUT/index.html" || fail rp21c-subject-marker-index
 }
 
 # ── rp_22 · 빈 저장소 인자 ───────────────────────────────────────────────────────
