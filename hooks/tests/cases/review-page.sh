@@ -1527,6 +1527,30 @@ test_rp_25d_review_folders_outside_a_work_folder_are_not_records() {
   rp25_rejected rp25d-docs-review docs/review/x.html                   # plans/ 밖
   rp25_rejected rp25d-src-review src/review/x.py                       # docs/ 밖
   rp25_rejected rp25d-reviews-plural docs/plans/a/b/reviews/x.html     # 폴더 이름이 review 가 아님
+  rp25_rejected rp25d-review-file docs/plans/a/b/review                # review 가 폴더가 아니라 파일
+  rp25_rejected rp25d-review-upper docs/plans/a/c/Review/x.html        # 대문자 — 이름은 정확히 review(a/c: 대소문자를 가리지 않는 파일 시스템에서 위 review 파일과 부딪히지 않게)
+  rp25_rejected rp25d-review-deeper docs/plans/a/b/c/review/x.html     # 작업 폴더 한 단계 아래의 review/
+  # `..` 조각: 일반 커밋으로는 만들 수 없어 트리를 직접 짓는다(a/d/review/../x.html — 작업 폴더의 review/ 밖. a/d: 위 a/b/review 파일과 겹치지 않게)
+  rp_rebase_here
+  local blob leaf root r
+  blob=$(printf 'dotdot\n' | rp_git hash-object -w --stdin)
+  leaf=$(printf '100644 blob %s\tx.html\n' "$blob" | rp_git mktree)
+  root=$(rp25_tree_with "$(rp_git rev-parse 'HEAD^{tree}')" "$leaf" docs plans a d review ..)
+  r=$(rp_git commit-tree "$root" -p HEAD -m dotdot)
+  rp_git update-ref HEAD "$r"
+  [ "$(rp_git diff-tree -r --name-only "$RP_BASE" "$r")" = "docs/plans/a/d/review/../x.html" ] || fail rp25d-fixture-dotdot-path
+  rp_out out-rp25d-dotdot
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_fail rp25d-dotdot
+  rp_assert_no_pages rp25d-dotdot-no-pages
+  assert_stderr_match 'review/\.\./x\.html' rp25d-dotdot-names-path
+}
+rp25_tree_with() { # <트리|빈 글> <넣을 트리> <이름...> → 그 트리의 이름1/이름2/…/ 자리에 넣을 트리를 끼운 새 트리
+  local base=$1 child=$2 name=$3 sub=""; shift 3
+  [ -z "$base" ] || sub=$(rp_git ls-tree "$base" | awk -F'\t' -v n="$name" '$2 == n { split($1, a, " "); if (a[2] == "tree") print a[3] }')
+  [ $# -eq 0 ] || child=$(rp25_tree_with "$sub" "$child" "$@")
+  { [ -z "$base" ] || rp_git ls-tree "$base" | awk -F'\t' -v n="$name" '$2 != n'; printf '040000 tree %s\t%s\n' "$child" "$name"; } | rp_git mktree
 }
 
 test_rp_25e_symlink_under_review_folder_fails() {
@@ -1578,11 +1602,13 @@ test_rp_26_binary_handled_file_is_reported_on_stdout_and_index() {
   rp_assert_ok rp26 0 0
   printf '%s\n' "$HOOK_STDOUT" | grep "$RP_W_BINARY" | grep -qF 'flip.dat' \
     || { echo "  [dbg] stdout=$(printf '%s' "$HOOK_STDOUT" | tr '\n' '~' | head -c 240)"; fail rp26-stdout-binary-line-names-path; }
-  # index.html: 그 경로와 `바이너리` 가 한 목록 항목(<li>) 안에 함께
-  python3 -I - "$RP_OUT/index.html" "$RP_W_BINARY" <<'PY' || fail rp26-index-path-with-binary-word
+  # index.html: 바이너리 문단(파일별 목록과 따로)에 개수 · 장 링크 · 그 경로가 함께
+  python3 -I - "$RP_OUT/index.html" <<'PY' || fail rp26-index-binary-paragraph
 import sys
 page = open(sys.argv[1], encoding="utf-8").read()
-sys.exit(0 if any("flip.dat" in li and sys.argv[2] in li for li in page.split("<li")) else 1)
+i = page.find("줄로 보이지 않은 파일 1개")
+sec = page[i:page.find("</ul>", i)] if i >= 0 else ""
+sys.exit(0 if 'href="c1.html#f' in sec and "flip.dat" in sec else 1)
 PY
   # 바이너리가 없는 범위의 stdout 에는 그 낱말이 없다(대조군)
   rp_out out2
@@ -1594,6 +1620,20 @@ PY
   rp_run
   rp_assert_ok rp26-plain 1 0
   assert_stdout_no_match "$RP_W_BINARY" rp26-plain-no-binary-word
+  if grep -qF '줄로 보이지 않은 파일' "$RP_OUT/index.html"; then fail rp26-plain-index-no-binary-paragraph; fi
+  # stdout 의 바이너리 줄은 경로의 제어 글자를 표지(U+001B)로 낸다 — 날 ESC 바이트 없음
+  rp_out out3
+  rp_rebase_here
+  local esc_name; esc_name="bin$(printf '\033')x.dat"
+  printf 'a\000b\n' > "$RP_REPO/$esc_name"
+  local c3; c3=$(rp_commit bin-esc)
+  [ "$(rp_git diff --name-only -z "$RP_BASE" "$c3" | tr -d '\0')" = "$esc_name" ] || fail rp26-fixture-esc-path
+  rp_review "$RP_BASE" "$c3" "$c3"
+  rp_cjson 1 "$c3" "$(rp_file BIN-A "$c3" "$esc_name")"
+  rp_run
+  rp_assert_ok rp26-esc 0 0
+  if printf '%s' "$HOOK_STDOUT" | LC_ALL=C grep -q "$(printf '\033')"; then fail rp26-esc-stdout-no-raw-esc; fi
+  printf '%s\n' "$HOOK_STDOUT" | grep "$RP_W_BINARY" | grep -qF 'binU+001Bx.dat' || fail rp26-esc-stdout-marker
 }
 
 # ── rp_27 · ONLY 의 쓰기 실패(데이터에 짝 없는 서로게이트)도 check/ 를 남기지 않는다 ──────
