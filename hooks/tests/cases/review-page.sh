@@ -651,6 +651,8 @@ test_rp_10_generated_html_has_no_table() { # V6 — 여러 꼴을 섞은 범위�
   rp_assert_ok rp10 4 4
   local n; n=$(find "$RP_OUT" -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')
   [ "$n" -ge 3 ] || { echo "  [dbg] html=$n"; fail rp10-html-files-exist; }   # 빈 검사로 통과하지 않게
+  rp_assert_diff_lines_on_page "$RP_BASE" "$c1" "$RP_OUT/c1.html" rp10-c1-all-diff-lines
+  rp_assert_diff_lines_on_page "$c1" "$c2" "$RP_OUT/c2.html" rp10-c2-all-diff-lines
 }
 
 # ── rp_11 · 경로에 공백 ─────────────────────────────────────────────────────
@@ -799,9 +801,10 @@ test_rp_14_only_narrows_line_checks_but_never_the_range_check() { # design 5.2 O
   rp_run ONLY=1
   assert_exit 0 rp14-only-exit0
   assert_stdout_match "$RP_W_CHECK_ONLY" rp14-only-check-word
-  rp_assert_files rp14-only-c1 c1.html
-  rp_assert_absent rp14-only-no-index index.html c2.html
-  rp_assert_no_table rp14-only
+  # ONLY 의 결과는 페이지 폴더 아래 check/ 에 쓴다(rp_18a) — 폴더 바로 아래에는 아무것도 생기지 않는다
+  rp_assert_files rp14-only-c1 check/c1.html
+  rp_assert_absent rp14-only-no-index index.html c1.html c2.html check/index.html check/c2.html
+  if grep -il '<table' "$RP_OUT/check/"*.html >/dev/null 2>&1; then fail rp14-only-no-table; fi
 }
 
 # ── rp_15 · 고친 파일의 지운 줄 덩어리 `old_lines` (메인 판정으로 더해진 계약) ──
@@ -864,12 +867,16 @@ test_rp_15b_missing_old_lines_chunk_reports_unshown_deleted_lines() { # (b)
   assert_stderr_match 'del-74' rp15b-line-text
 }
 
-test_rp_15c_old_lines_range_with_an_undeleted_old_line_fails() { # (c) 옛 3 줄 h-3 은 지우지 않았다 — 두 덩어리 모두 ≤45
+test_rp_15c_old_lines_range_with_an_undeleted_old_line_fails() { # (c) old_lines[1,3] = 지우지 않은 옛 줄(h-1..h-3)만 — 차례 · 크기는 맞다
+  # 덩어리 차례: lines[1,1](added-top) → old_lines[1,3](문맥 h-1..h-3) → old_lines[4,48] · [49,77](지운 줄) → lines[5,7].
+  #   diff 의 줄 차례와 맞고 모두 ≤45 줄이라, "지우지 않은 옛 줄" 검사 말고는 실패할 까닭이 없다(까닭 낱말을 본다).
   rp_setup
   rp15_commit
-  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 3 47 h-3)" \
-    "$(rp15_chunk old_lines 48 77 del-45)" "$(rp15_chunk lines 5 7 t-1)"
+  rp15_write "$(rp15_chunk lines 1 1 added-top)" "$(rp15_chunk old_lines 1 3 h-1)" "$(rp15_chunk old_lines 4 48 del-1)" \
+    "$(rp15_chunk old_lines 49 77 del-46)" "$(rp15_chunk lines 5 7 t-1)"
   rp15_fails rp15c
+  assert_stderr_match '지우지 않은' rp15c-undeleted-word
+  assert_stderr_no_match '차례' rp15c-not-order
 }
 
 test_rp_15d_old_lines_chunk_over_45_lines_fails() { # (d) 46 줄 + 28 줄 — 모두 지운 줄, 상한만 어김
@@ -893,4 +900,349 @@ test_rp_15f_old_lines_chunks_out_of_place_fail() { # (f) 차례 — old_lines �
   rp15_write "$(rp15_chunk old_lines 4 48 del-1)" "$(rp15_chunk old_lines 49 77 del-46)" \
     "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk lines 5 7 t-1)"
   rp15_fails rp15f
+}
+
+# ═════════════════════ 고친 계약(합침 · 바이너리 · ONLY · 기록 커밋 꼴 · 쓰기 실패 · 보이지 않는 글자 · 빈 인자)
+#   + 지금도 맞지만 지키는 시험이 없던 검사(지우지 않은 옛 줄 · 접기 · 지운 줄이 붙는 자리 · diff 줄이 모두 페이지에)
+
+# ── 도우미 ──────────────────────────────────────────────────────────────────
+rp_merge_tree_or_skip() { # git merge-tree --write-tree 가 없으면 이 시험을 할 수 없다(git 2.38 이상)
+  rp_git merge-tree --write-tree HEAD HEAD >/dev/null 2>&1 || skip_test no-merge-tree-write-tree
+}
+rp_auto_merge_tree() { # <부모1> <부모2> → 자동 합침 결과 트리(충돌이면 빈 글) — 고정 자료 확인용
+  rp_git merge-tree --write-tree "$1" "$2" 2>/dev/null | head -n 1 || true
+}
+rp_assert_merge_fails() { # <assert-id> — exit 1 · `합침` 까닭 · 범위 검사 탓이 아님 · 아무것도 안 씀
+  rp_assert_fail "$1"
+  assert_stderr_match '합침' "$1-merge-word"
+  assert_stderr_no_match '범위 밖' "$1-not-range-check"
+  rp_assert_no_pages "$1-no-pages"
+}
+rp_cksums() { # <파일 이름...> → 페이지 폴더 안 그 파일들의 cksum(없으면 MISSING)
+  local f
+  for f in "$@"; do if [ -f "$RP_OUT/$f" ]; then (cd "$RP_OUT" && cksum "$f"); else echo "MISSING $f"; fi; done
+}
+# 도구와 따로: git diff 에서 더하거나 지운 줄의 글을 모두 뽑아, 그 글(HTML 이스케이프 꼴 — 따옴표는 엔티티 · 날것 모두 받음)이
+#   페이지에 있는지 본다. 빈 줄 · CR 이 든 줄은 이 도우미로 가르지 못해 뺀다(빈 줄은 어디에나 있고, CR 은 표지로 바뀐다 — rp_09).
+rp_assert_diff_lines_on_page() { # <부모> <커밋> <html> <assert-id>
+  rp_git diff --no-ext-diff --no-textconv --no-color -M -U0 "$1" "$2" > "$SANDBOX/diff.lines" || fail "$4-git-diff"
+  local miss
+  miss=$(python3 -I - "$SANDBOX/diff.lines" "$3" <<'PY'
+import html, sys
+diff = open(sys.argv[1], "rb").read().decode("utf-8").split("\n")
+page = open(sys.argv[2], encoding="utf-8").read()
+miss, n, in_hunk = [], 0, False
+for line in diff:
+    if line.startswith("diff --git "):
+        in_hunk = False
+    elif line.startswith("@@"):
+        in_hunk = True
+    elif in_hunk and line[:1] in "+-":
+        t = line[1:]
+        if t == "" or "\r" in t:
+            continue
+        n += 1
+        if html.escape(t, quote=True) not in page and html.escape(t, quote=False) not in page:
+            miss.append(t)
+if n == 0:
+    print("NO-LINES")
+for t in miss:
+    print(t)
+PY
+) || fail "$4-helper"
+  [ -z "$miss" ] || { echo "  [dbg] 페이지에 없는 diff 줄: $(printf '%s' "$miss" | tr '\n' '~' | head -c 240)"; fail "$4"; }
+}
+
+# ── rp_16 · 합침 커밋 = 자동 합침 결과 (계약: 부모 둘 · merge-tree --write-tree 트리 = 합침 트리) ─────
+rp16_branches() { # shared.txt 를 준비 커밋에 두고 trunk · feat 를 그 커밋에서 가른다(지금 feat)
+  rp_put shared.txt "$1"
+  rp_commit prep >/dev/null
+  rp_git branch trunk
+  rp_git checkout -q -b feat
+}
+test_rp_16a_merge_with_strategy_ours_dropping_base_change_fails() { # (a) trunk 가 더한 줄을 `-s ours` 가 버린다 — --cc 에는 안 보인다
+  rp_setup
+  rp_merge_tree_or_skip
+  rp16_branches $'s-1\ns-2\ns-3\n'
+  rp_put a.txt $'feat-a-1\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q trunk
+  rp_put shared.txt $'s-1\ns-2\ns-3\ntrunk-added\n'
+  local t1; t1=$(rp_commit t1)
+  rp_git checkout -q feat
+  rp_git merge -q -s ours --no-edit trunk >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_git rev-parse -q --verify "$x^2" >/dev/null || fail rp16a-fixture-not-merge
+  [ "$(rp_auto_merge_tree "$f1" "$t1")" != "$(rp_git rev-parse "$x^{tree}")" ] || fail rp16a-fixture-same-tree
+  local base; base=$(rp_git merge-base trunk feat)
+  [ "$base" = "$t1" ] || fail rp16a-fixture-base
+  rp_review "$base" "$x" "$f1 $x" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_run
+  rp_assert_merge_fails rp16a
+}
+
+test_rp_16b_conflicted_merge_resolved_with_theirs_fails() { # (b) 같은 줄을 달리 바꿔 충돌 → --theirs 로 해소(feat 의 줄을 버림)
+  rp_setup
+  rp_merge_tree_or_skip
+  rp16_branches $'s-1\ns-2\ns-3\n'
+  rp_put shared.txt $'s-1\nfeat-2\ns-3\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q trunk
+  rp_put shared.txt $'s-1\ntrunk-2\ns-3\n'
+  local t1; t1=$(rp_commit t1)
+  rp_git checkout -q feat
+  if rp_git merge -q --no-edit trunk >/dev/null 2>&1; then fail rp16b-fixture-no-conflict; fi
+  rp_git checkout --theirs shared.txt
+  rp_git add shared.txt
+  rp_git commit -q --no-edit >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_git rev-parse -q --verify "$x^2" >/dev/null || fail rp16b-fixture-not-merge
+  [ "$(rp_git show "$x:shared.txt" | sed -n 2p)" = "trunk-2" ] || fail rp16b-fixture-theirs
+  local base; base=$(rp_git merge-base trunk feat)
+  [ "$base" = "$t1" ] || fail rp16b-fixture-base
+  rp_review "$base" "$x" "$f1 $x" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file M "$f1" shared.txt)"
+  rp_run
+  rp_assert_merge_fails rp16b
+}
+
+test_rp_16c_clean_auto_merge_touching_the_same_file_passes() { # (c) feat 은 2번째 줄 앞에, trunk 는 끝에 — 충돌 없는 자동 합침
+  rp_setup
+  rp_merge_tree_or_skip
+  rp16_branches $'s-1\ns-2\ns-3\ns-4\ns-5\n'
+  rp_put shared.txt $'s-1\nfeat-inserted\ns-2\ns-3\ns-4\ns-5\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q trunk
+  rp_put shared.txt $'s-1\ns-2\ns-3\ns-4\ns-5\ntrunk-end\n'
+  local t1; t1=$(rp_commit t1)
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-edit trunk >/dev/null 2>&1 || fail rp16c-fixture-merge-conflict
+  local x; x=$(rp_git rev-parse HEAD)
+  [ "$(rp_auto_merge_tree "$f1" "$t1")" = "$(rp_git rev-parse "$x^{tree}")" ] || fail rp16c-fixture-auto-tree
+  rp_git show "$x:shared.txt" | grep -qx 'feat-inserted' || fail rp16c-fixture-feat-line
+  rp_git show "$x:shared.txt" | grep -qx 'trunk-end' || fail rp16c-fixture-trunk-line
+  local base; base=$(rp_git merge-base trunk feat)
+  [ "$base" = "$t1" ] || fail rp16c-fixture-base
+  rp_fixture_numstat "$f1^1" "$f1" "1 0" rp16c-fixture-f1
+  rp_review "$base" "$x" "$f1 $x" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file M "$f1" shared.txt)"
+  rp_run
+  rp_assert_ok rp16c 1 0
+  rp_assert_files rp16c-files index.html c1.html
+  rp_assert_absent rp16c-no-merge-page c2.html
+  assert_file_contains "$RP_OUT/c1.html" 'feat-inserted' rp16c-feat-line-on-page
+}
+
+# ── rp_17 · 바이너리 판정은 내용으로 (NUL 이 있거나 UTF-8 이 아니면 바이너리) ──────────────
+rp17_binary_note_only() { # <c.json> — 그 파일 항목의 덩어리를 비우고 binary_note 만 둔다
+  rp_jq_edit "$1" '.files[0] |= (.chunks = [] | .binary_note = ["git 이 바이너리로 보는 글 파일"])'
+}
+test_rp_17a_text_file_marked_minus_diff_still_needs_chunks() { # (a) .gitattributes `*.lock -diff` — git 은 바이너리로 보지만 내용은 글
+  rp_setup
+  rp_put .gitattributes $'*.lock -diff\n'
+  rp_put deps.lock $'dep-a 1.0\ndep-b 2.0\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put deps.lock $'dep-a 1.0\ndep-b 2.0\ndep-c-added 3.0\n'
+  local c1; c1=$(rp_commit add-dep)
+  rp_git diff --numstat "$RP_BASE" "$c1" | grep -q '^-	-	deps.lock' || fail rp17a-fixture-git-says-binary
+  # ① binary_note 만 — 더한 줄이 페이지에 실리지 않으니 실패
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" deps.lock)"
+  rp17_binary_note_only "$RP_OUT/data/c1.json"
+  rp_run
+  rp_assert_fail rp17a-note-only
+  assert_stderr_match 'deps\.lock' rp17a-note-only-names-file
+  rp_assert_no_pages rp17a-note-only-no-pages
+  # ② 덩어리에 실음 — 통과, 더한 줄의 글이 페이지에
+  rp_out out2
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" deps.lock)"
+  rp_run
+  assert_exit 0 rp17a-chunks-exit0
+  assert_file_contains "$RP_OUT/c1.html" 'dep-c-added 3.0' rp17a-added-line-on-page
+  rp_assert_no_table rp17a-chunks
+}
+
+test_rp_17b_text_file_over_big_file_threshold_still_needs_chunks() { # (b) core.bigFileThreshold 10 — git 은 큰 파일을 바이너리로 본다
+  rp_setup
+  rp_git config core.bigFileThreshold 10
+  rp_put big-text.txt $'this line is longer than ten bytes\nsecond-line-of-text\n'
+  local c1; c1=$(rp_commit add-big-text)
+  rp_git diff --numstat "$RP_BASE" "$c1" | grep -q '^-	-	big-text.txt' || fail rp17b-fixture-git-says-binary
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" big-text.txt)"
+  rp17_binary_note_only "$RP_OUT/data/c1.json"
+  rp_run
+  rp_assert_fail rp17b-note-only
+  assert_stderr_match 'big-text\.txt' rp17b-note-only-names-file
+  rp_assert_no_pages rp17b-note-only-no-pages
+}
+
+# ── rp_18 · ONLY 는 check/ 에 · 전체 실행은 옛 c<N>.html 을 지운다 ───────────────────────
+rp18_two_commits() { # → RP18_C1 · RP18_C2 · 전체 실행 한 번(index · c1 · c2)
+  rp_put a.txt $'only-a-1\nonly-a-2\n'
+  RP18_C1=$(rp_commit c1)
+  rp_put b.txt $'only-b-1\nonly-b-2\nonly-b-3\n'
+  RP18_C2=$(rp_commit c2)
+  rp_review "$RP_BASE" "$RP18_C2" "$RP18_C1 $RP18_C2"
+  rp_cjson 1 "$RP18_C1" "$(rp_file A "$RP18_C1" a.txt)"
+  rp_cjson 2 "$RP18_C2" "$(rp_file A "$RP18_C2" b.txt)"
+  rp_run
+  rp_assert_ok rp18-full 5 0
+  rp_assert_files rp18-full-files index.html c1.html c2.html
+}
+test_rp_18a_only_writes_into_check_folder_and_keeps_pages_byte_for_byte() { # ONLY=2 → <폴더>/check/c2.html(확인용) · 폴더 바로 아래 페이지는 바이트 그대로
+  rp_setup
+  rp18_two_commits
+  local before; before=$(rp_cksums index.html c1.html c2.html)
+  # 데이터를 바꿔 ONLY 결과가 옛 c2.html 과 달라지게 한다 — 바로 아래에 쓰면 바이트가 바뀐다
+  rp_jq_edit "$RP_OUT/data/c2.json" '.files[0].chunks[0].title = "확인 중 바꾼 제목"'
+  rp_run ONLY=2
+  assert_exit 0 rp18a-exit0
+  rp_assert_files rp18a-check-page check/c2.html
+  assert_file_contains "$RP_OUT/check/c2.html" "$RP_W_CHECK_ONLY" rp18a-check-word-in-page
+  assert_file_contains "$RP_OUT/check/c2.html" '확인 중 바꾼 제목' rp18a-check-page-is-new
+  rp_assert_absent rp18a-no-check-index check/index.html check/c1.html
+  [ "$(rp_cksums index.html c1.html c2.html)" = "$before" ] || { echo "  [dbg] after=$(rp_cksums index.html c1.html c2.html | tr '\n' '~')"; fail rp18a-pages-same-bytes; }
+}
+
+test_rp_18b_full_run_removes_commit_pages_it_did_not_make() { # 커밋 둘 → 범위를 커밋 하나로 줄여 다시 → c2.html 없음
+  rp_setup
+  rp18_two_commits
+  rp_review "$RP18_C1" "$RP18_C2" "$RP18_C2"
+  rp_cjson 1 "$RP18_C2" "$(rp_file A "$RP18_C2" b.txt)"
+  rm -f "$RP_OUT/data/c2.json"
+  rp_run
+  rp_assert_ok rp18b 3 0
+  assert_file_contains "$RP_OUT/c1.html" 'only-b-3' rp18b-c1-is-the-new-commit
+  rp_assert_absent rp18b-stale-c2-removed c2.html
+}
+
+# ── rp_19 · 기록 커밋의 파일이 gitlink · 심링크 ───────────────────────────────────
+test_rp_19_record_commit_with_gitlink_or_symlink_fails() { # 경로는 기록 파일 꼴(docs/plans/a/b/log.md)이어도 꼴이 파일이 아니면 실패
+  rp_setup
+  local p=docs/plans/a/b/log.md
+  # ① gitlink(160000)
+  rp_git update-index --add --cacheinfo "160000,$RP_BASE,$p"
+  rp_git commit -qm gitlink-record >/dev/null 2>&1
+  local r1; r1=$(rp_git rev-parse HEAD)
+  rp_git ls-tree "$r1" -- "$p" | grep -q '^160000 commit' || fail rp19-fixture-gitlink
+  rp_review "$RP_BASE" "$r1" "$r1" '{}' "$r1"
+  rp_run
+  rp_assert_fail rp19-gitlink
+  assert_stderr_match "$p" rp19-gitlink-names-path
+  rp_assert_no_pages rp19-gitlink-no-pages
+  # ② 심링크(120000) — 새 범위 · 같은 꼴의 다른 작업 폴더(gitlink 를 건드리지 않는다)
+  rp_rebase_here
+  local q=docs/plans/a/c/log.md
+  mkdir -p "$RP_REPO/docs/plans/a/c"
+  ln -s ../../../../README.md "$RP_REPO/$q"
+  local r2; r2=$(rp_commit symlink-record)
+  rp_git ls-tree "$r2" -- "$q" | grep -q '^120000 blob' || fail rp19-fixture-symlink
+  [ "$(rp_git diff --name-only "$RP_BASE" "$r2")" = "$q" ] || fail rp19-fixture-symlink-only-path
+  rp_out out2
+  rp_review "$RP_BASE" "$r2" "$r2" '{}' "$r2"
+  rp_run
+  rp_assert_fail rp19-symlink
+  assert_stderr_match "$q" rp19-symlink-names-path
+  rp_assert_no_pages rp19-symlink-no-pages
+}
+
+# ── rp_20 · 쓰는 도중 실패 ───────────────────────────────────────────────────────
+test_rp_20_write_failure_leaves_no_tmp_and_old_pages_unchanged() { # c2.html 자리에 디렉토리 → exit 1 · .tmp 없음 · c1.html · index.html 바이트 그대로
+  rp_setup
+  rp18_two_commits
+  rm -f "$RP_OUT/c2.html"
+  mkdir -p "$RP_OUT/c2.html"
+  : > "$RP_OUT/c2.html/keep"
+  local before; before=$(rp_cksums index.html c1.html)
+  rp_jq_edit "$RP_OUT/data/c1.json" '.files[0].chunks[0].title = "실패할 실행의 새 제목"'   # 바뀌면 바이트가 달라진다
+  rp_run
+  rp_assert_fail rp20
+  local tmps; tmps=$(find "$RP_OUT" -name '*.tmp')
+  [ -z "$tmps" ] || { echo "  [dbg] 남은 임시: $tmps"; fail rp20-no-tmp-left; }
+  [ "$(rp_cksums index.html c1.html)" = "$before" ] || { echo "  [dbg] after=$(rp_cksums index.html c1.html | tr '\n' '~')"; fail rp20-old-pages-same-bytes; }
+}
+
+# ── rp_21 · 보이지 않는 글자 ─────────────────────────────────────────────────────
+test_rp_21_invisible_characters_are_shown_as_code_points() { # U+202E · U+200B · U+0001 — 날것은 없고 `U+XXXX` 글이 있다
+  rp_setup
+  rp_put inv.txt "$(printf 'inv-head\nrlo [\342\200\256] here\nzwsp [\342\200\213] here\nctl [\001] here\n')"$'\n'
+  local c1; c1=$(rp_commit invisible)
+  rp_fixture_numstat "$RP_BASE" "$c1" "4 0" rp21-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" inv.txt)"
+  rp_run
+  rp_assert_ok rp21 4 0
+  local page="$RP_OUT/c1.html" name raw
+  for name in 202E 200B 0001; do
+    case $name in 202E) raw=$'\342\200\256' ;; 200B) raw=$'\342\200\213' ;; 0001) raw=$'\001' ;; esac
+    assert_file_contains "$page" "U+$name" "rp21-shows-U+$name"
+    if LC_ALL=C grep -qF -- "$raw" "$page"; then fail "rp21-no-raw-U+$name"; fi
+  done
+}
+
+# ── rp_22 · 빈 저장소 인자 ───────────────────────────────────────────────────────
+test_rp_22_empty_repo_argument_exit_2() { # `git -C ""` 는 지금 폴더를 읽는다 — 지금 폴더가 맞는 저장소여도 사용법 오류
+  rp_setup
+  rp_put a.txt $'a-1\n'
+  local c1; c1=$(rp_commit c1)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" a.txt)"
+  set +e
+  (cd "$RP_REPO" && env HOME="$HOME_DIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$XDG_DIR" \
+    python3 "$RP_TOOL" "" "$RP_OUT" >/dev/null 2>"$SANDBOX/rp.err")
+  HOOK_EXIT=$?
+  set -e
+  HOOK_STDERR=$(cat "$SANDBOX/rp.err")
+  assert_exit 2 rp22-exit2
+  rp_assert_no_pages rp22-no-pages
+}
+
+# ── rp_23 · 바뀐 줄이 든 덩어리는 접지 않는다 ─────────────────────────────────────
+test_rp_23_fold_on_chunk_with_changed_lines_fails() {
+  rp_setup
+  rp_put f.txt $'fold-1\nfold-2\n'
+  local c1; c1=$(rp_commit add-f)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" f.txt)"
+  rp_jq_edit "$RP_OUT/data/c1.json" '.files[0].chunks[0].fold = true'
+  rp_run
+  rp_assert_fail rp23
+  assert_stderr_match '접' rp23-fold-word
+  assert_stderr_no_match "$RP_W_LOST" rp23-not-lost-lines
+  rp_assert_no_pages rp23-no-pages
+}
+
+# ── rp_24 · 여러 덩어리로 나눈 파일에서 지운 줄이 붙는 자리 ─────────────────────────
+#   새 파일 10 줄(a-1..a-5 · b-1..b-5)을 lines[1,5] · lines[6,10] 둘로 나눈다. 지운 줄 하나가 맨 앞 · 두 덩어리 사이 · 끝에 있다.
+rp24_case() { # <assert-id> <옛 파일 글> <지운 줄 글>
+  rp_out "out-$1"
+  rp_put mid.txt "$2"
+  rp_commit "prep-$1" >/dev/null
+  rp_rebase_here
+  rp_put mid.txt $'a-1\na-2\na-3\na-4\na-5\nb-1\nb-2\nb-3\nb-4\nb-5\n'
+  local c; c=$(rp_commit "del-$1")
+  rp_fixture_numstat "$RP_BASE" "$c" "0 1" "$1-fixture"
+  rp_review "$RP_BASE" "$c" "$c"
+  rp_cjson 1 "$c" "$(jq -cn --argjson k1 "$(rp15_chunk lines 1 5 a-1)" --argjson k2 "$(rp15_chunk lines 6 10 b-1)" \
+    '{path: "mid.txt", role: ["시험 파일"], imports_note: "import 없음", why_change: ["시험으로 고침"], chunks: [$k1, $k2]}')"
+  rp_run
+  rp_assert_ok "$1" 0 1
+  assert_file_contains "$RP_OUT/c1.html" "$3" "$1-deleted-line-on-page"
+  rp_assert_diff_lines_on_page "$RP_BASE" "$c" "$RP_OUT/c1.html" "$1-all-diff-lines"
+}
+test_rp_24a_deleted_line_at_file_start_attaches_to_first_chunk() {
+  rp_setup
+  rp24_case rp24a $'gone-top\na-1\na-2\na-3\na-4\na-5\nb-1\nb-2\nb-3\nb-4\nb-5\n' gone-top
+}
+test_rp_24b_deleted_line_between_two_chunks_attaches() {
+  rp_setup
+  rp24_case rp24b $'a-1\na-2\na-3\na-4\na-5\ngone-mid\nb-1\nb-2\nb-3\nb-4\nb-5\n' gone-mid
+}
+test_rp_24c_deleted_line_at_file_end_attaches_to_last_chunk() {
+  rp_setup
+  rp24_case rp24c $'a-1\na-2\na-3\na-4\na-5\nb-1\nb-2\nb-3\nb-4\nb-5\ngone-end\n' gone-end
 }
