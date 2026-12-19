@@ -235,6 +235,13 @@
 - 결과(메인 확인): 배포본의 `tools/`·`playbooks/review-with-user.md`·`core.md`·`hooks/gate-guard.sh`가 저장소와 같음. 배포본 도구를 인자 없이 부르면 사용법 오류.
 - 남은 일: 실제 사용 확인(작은 작업을 review 방식으로 — 새 작업 폴더, 사용자가 방식을 고름) → 마감.
 
+### 2026-12-20 00:17 — 실제 사용 확인 끝(`review-gate-wording`), task 05 닫음
+
+- 결과: 확인용 작업(`docs/plans/2026-12-19/review-gate-wording/`, 커밋 `a6ba1c4`·`ded9728`·기록 `b55dd39`)을 review 방식으로 끝까지 돌림 — `mode review` 기록 → task 줄을 닫자 L1 Write가 훅에 막힘 → 재주입 "함께 읽기 대기 — T01" → 페이지 도구 메인 실행(`추가 3/3 · 삭제 2/2`, exit 0) → 사용자 "다음"(12-20 00:14) → `review-pass T01` exit 0("남은 대기: 없음") → 차단 문구가 "대기"에서 "열림 줄 없음"으로 바뀜 → `task-close`·`task-switch` 허용됨(통과 전에는 거부 대상).
+- 확인 못 한 것: `review-pass` 승인 창이 사용자 화면에 떴는지(메인이 볼 수 없음 — 사용자에게 물음) · 막힌 문구가 워커에게 보이는지 · task가 여럿일 때 다음 task 줄을 열면 L1이 풀리는지(시험 `review-mode.sh`로만 봄) · Linux.
+- 결과: 확인용 변경(문구 한 문장)은 미배포 — 배포본 문구는 옛 문장.
+- 남은 일: 완료 요약 · NEXT · 측정 로그 → docs 커밋 → 로컬 합치기(사용자와 정함).
+
 ## 진행 중 결정
 
 | 시각 | task | 결정 | 왜 묻지 않았나 | 뒤 task가 기대나 |
@@ -270,7 +277,7 @@
 | T04 | 명세 D2 · M4 · M6 | 규칙 문서에 이름 없음, 통과 기준 둘을 명세 양식 7절에, 훅이 못 보는 것을 절차 규칙으로 밝힘 | `templates/requirement-spec.md` 7절 · `playbooks/review-with-user.md` · README 한계 절 · `a124121` | 닫음 |
 | T04 | 명세 5절 | 규칙 문서 읽기 시험 | 읽기 시험 A·B·C(log 12:16 무렵·12:50) | 닫음 |
 | T05 | 명세 5절 | dry-run → 배포(사용자 확인) → 새 세션 smoke | dry-run log 16:33 · 배포·smoke log 17:42(`32cef1b`) | 닫음 |
-| T05 | 명세 5절 실제 사용 확인 | 작은 작업을 review 방식으로 돌려 task 끝에서 막히고, 함께 읽고, 통과 뒤 풀리는 것을 사용자와 본다(실제 범위 페이지 생성의 메인 실행 포함) | | 열림 |
+| T05 | 명세 5절 실제 사용 확인 | 작은 작업을 review 방식으로 돌려 task 끝에서 막히고, 함께 읽고, 통과 뒤 풀리는 것을 사용자와 본다(실제 범위 페이지 생성의 메인 실행 포함) | `docs/plans/2026-12-19/review-gate-wording/log.md`(18:35 · 18:42 · 12-20 00:14) · `b55dd39` · log 12-20 00:17 | 닫음 |
 
 ## 리뷰 ledger
 
@@ -337,3 +344,132 @@
 - 없음(긴급 아님)
 
 ## 완료 요약 (마감 시)
+
+### 무엇이 됐나
+
+- 진행 방식이 셋이 됐다(auto / lazy / review). review에서는 요구 대조 표의 한 task 줄이 모두 `닫음`이 되면, 그 줄들로 만든 지문의 `REVIEWED=` 줄이 상태 파일에 생길 때까지 L1 쓰기(메인·워커)가 막힌다. 통과 기록은 `set-state.sh review-pass <task>` 하나(메인만, 승인 창).
+- 함께 읽는 페이지 도구 `tools/review-page/build_review_page.py`(python3 표준 라이브러리) — 범위의 더하거나 지운 줄이 모두 페이지에 실렸는지 세고, 빠지면 페이지를 쓰지 않고 실패한다. 합침은 자동 합침 결과 트리와 대어 보고, 바이너리는 NUL로 가르며, 기록 커밋(작업 기록 파일·`review/` 페이지 폴더만 바꾼 커밋)은 검사 뒤 파일 목록만 보인다.
+- 규칙 문서 `playbooks/review-with-user.md`(63줄 — PR과 task 공통 절차, review 방식 절차), core 3택 줄(15,402자), 명세 양식 7절 통과 기준 둘, log 양식 표 설명.
+- 배포 2026-12-19 17:42(`32cef1b`, smoke 통과). 실제 사용 확인 `docs/plans/2026-12-19/review-gate-wording/`(12-20 00:14 통과) — 닫으면 막힘 → 대기 알림 → 페이지 → "다음" → `review-pass` → 대기 풀림까지 봄.
+
+### 핵심 diff (실파일·git에서 복사)
+
+- 상태 파일의 통과 기록 줄 — `hooks/state-lib.sh:896-911` `state_review_pass`(새 함수, 앞: 없음). 지문은 `hooks/state-lib.sh:838-848` `state_review_fingerprint`(POSIX `cksum`, 골든 `2725721981-110`).
+
+```
+state_review_pass() { # <state> <작업 폴더> <지문> → rc 0/2/10/4/6/1
+  ...
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"]; i = index(f, " "); dir = substr(f, i + 1); want = "REVIEWED=" substr(f, 1, i - 1) " " dir }
+    /^TASK_PATH=/ { if (!tps) { tp = substr($0, 11); tps = 1 } }
+    $0 == want { have = 1 }
+    { line[++k] = $0 }
+    END {
+      if (!tps || tp != dir) exit 12
+      if (have) exit 10
+      for (i = 1; i <= k; i++) print line[i]
+      print want
+    }' "$fp $folder"
+}
+```
+
+- 모드 값 — `hooks/state-lib.sh:185`
+  - 앞(`56eb1be`): `    UNSET|auto|lazy) return 0 ;;`
+  - 뒤: `    UNSET|auto|lazy|review) return 0 ;;`
+- gate-guard의 대기 판정 — `hooks/gate-guard.sh:731-736`(새 분기 — 앞에는 `MODE=review`가 격리됨, log 11:00 워커 실측), 판정 함수 `hooks/gate-guard.sh:539-559` `review_gate`.
+
+```
+# 3b) review → auto 와 같은 자율 실행 + task 경계의 함께 읽기 게이트(명세 M2·M3)
+if [ "$MODE" = "review" ]; then
+  [ "$EVENT" = "PreToolUse" ] || exit 0   # PostToolUse 는 아무것도 세우지 않는다(PENDING_GATE 는 lazy 전용)
+  req_check_gate        # 닫음 빈 칸 · 판정 불가 먼저(종전 함수 그대로)
+  review_gate           # 판정 불가 · 표 없음(log 파일 없음 · 표지 없음) · 대기 · 열림 줄 없음이면 exit 2
+  reread_gate
+```
+
+- 대기 차단 문구의 끝 문장 — `hooks/gate-guard.sh:551`(확인용 작업 `a6ba1c4`)
+  - 앞: `통과 뒤 그 task의 칸을 고치면 다시 읽는다.`
+  - 뒤: `통과 뒤 그 task의 칸을 고치거나 줄을 더하거나 빼거나 차례를 바꿔도 다시 읽는다.`
+- set-state `review-pass` — `hooks/set-state.sh:318-328`(293행부터의 새 명령 가운데 기록 부분, 앞: 없음)
+
+```
+  RP_FP=$(state_review_fingerprint "$TASK_IN" "$RP_MAT") || { echo "[set-state] 지문 계산 실패 — 통과 기록 없음. 상태 무변경." >&2; exit 1; }
+  # 잠금 안에서 TASK_PATH 가 읽은 때와 같은지 다시 본다(선행 검사와 기록 사이에 등록이 끼면 rc 2 — 통과가 새 작업으로 가지 않게).
+  RP_RC=0; state_review_pass "$STATE" "$RP_TP" "$RP_FP" || RP_RC=$?
+  ...
+  echo "[set-state] 함께 읽기 통과 기록($TASK_IN) → $STATE"
+  [ "$RP_RC" != 10 ] || echo "이미 기록된 통과 — 무변경"
+```
+
+- 페이지 도구의 기록 커밋 판정 `is_record_path` — `tools/review-page/build_review_page.py:408-418`
+  - 앞(`4f0bdf8`, 같은 파일 410-411행):
+
+```
+    parts = rest.split("/")
+    return len(parts) == 4 and parts[0] == "plans" and parts[1] != "" and parts[2] != "" and parts[3] in RECORD_NAMES
+```
+
+  - 뒤(414-418행 — 사용자 답 13:12의 페이지 폴더 예외, PF-4 `.`·`..` 거부):
+
+```
+    parts = rest.split("/")
+    if len(parts) < 4 or parts[0] != "plans" or {"", ".", ".."} & set(parts):
+        return False
+    # 작업 폴더의 기록 파일, 또는 작업 폴더의 review/ 아래(깊이 무관) 함께 읽은 페이지
+    return (len(parts) == 4 and parts[3] in RECORD_NAMES) or (len(parts) >= 5 and parts[3] == "review")
+```
+
+- core의 review 한 줄 — `src/core.md:47`·`:51`
+  - 앞(`56eb1be`): `### 자율성 (모드 — 작업 폴더마다 2택, 권장 기본 auto)` · lazy 줄 다음이 바로 리팩토링 줄
+  - 뒤: `### 자율성 (모드 — 작업 폴더마다 3택, 권장 기본 auto)` · `- **review**: task를 닫을 때마다 변경을 사용자와 함께 읽는다 — 통과 기록 전 L1 차단.`
+
+### 검증 (이 log에 적힌 수치만)
+
+- 전체 시험(메인 실행, `c9cf9f3` 마지막 상태): 839개 중 829 통과 · 9 실패(알려진 목록과 이름 같음) · 1 건너뜀 — 새 실패 0(16:33). 확인용 작업 뒤 `ded9728`에서도 같음(`review-gate-wording` log 18:35).
+- `review-page.sh` 68 통과 · 0 실패(16:33) · `review-mode.sh` 58 통과 · 0 실패(12:42, `review-gate-wording` 18:35).
+- 메인 고장 내기: `gate-guard.sh:735` `review_gate` 호출 제거 → 18개 실패(12:19) · `build_review_page.py:592` → 4개(11:55) · `:345` 합침 검사 → 3개(12:42) · `:108` 바이너리 판정 → 2개(13:05) · `:418` 깊이 검사 → 1개(16:03) · `:415` `.`·`..` 거부 → 1개(16:33). 모두 되돌림(줄 번호는 그때의 것).
+- 리뷰: 설계 선검증 1패스(D-01~D-13) + 리뷰 3회(독립 Opus 둘씩 — codex 없음) + 재점검 1회(PF-1~5). 읽기 시험 A·B·C.
+- dry-run(16:33) → 배포 17:42 smoke 통과(실패 9건이 알려진 목록 안), diff 0.
+
+### 배운 것
+
+- 메인이 워커에게 준 계약·문장이 틀린 경우가 다섯 번 있었다(11:55 시험 장면 · 12:50 R2-B2 "UTF-8 아니면 바이너리" · 13:05 UTF-8 나가는 길 · 16:03 `target.title` · 16:33 PF-1 합침 앞 범위의 base). 구현 미열람 시험 워커와 리뷰어가 잡았다.
+- 페이지 커밋의 자리는 두 번 고쳐도 또 깨져(13:12) 정지 규칙대로 토대를 바꿨다(기록 커밋으로 받음 — 사용자 답).
+
+### 남은 빚 / 이월
+
+- 빚 없음(긴급 아님). 안전선 ②를 하지 못한 경우 없음.
+- 확인용 문구 변경(`a6ba1c4`·`ded9728`)은 미배포 — 배포본 문구는 옛 문장. 다음 배포 때 함께.
+- 마지막 반영(`81440bd`~`aa2be50`)은 독립 재점검 없이 메인 회수 확인까지(리뷰 상한 3회 + 재점검 1회를 다 씀).
+
+### 확인하지 않은 것과 알아야 할 위험
+
+- `review-pass` 승인 창이 사용자 화면에 떴는지(메인이 볼 수 없음 — 12-20 00:17).
+- 막힌 훅 문구가 워커에게 보이는지(실제 사용에서 워커가 막힌 적 없음 — 11:09·12-20 00:17).
+- task가 여럿일 때 통과 뒤 다음 task 줄을 열면 L1이 풀리는지(시험 `review-mode.sh`로만 — 12-20 00:17).
+- Linux(awk 제어 바이트·NUL 검사 — 12:02·12:35), 대소문자를 가리는 파일 시스템(16:33), git 2.54 미만·시스템 속성 파일(13:05).
+- stdout 바이너리 줄의 경로에 `&`·`<`가 있으면 `&amp;` 꼴로 나감(워커 보고 — 16:33).
+- 한쪽만 NUL인 파일은 파일 전체가 바이너리로 처리돼 글 쪽 줄이 페이지에 안 실린다 — stdout·목차에 드러내고 메인이 사용자에게 알리는 절차로만 막음(R3-B1).
+- 원문 대조(다시 짠 파일 ≠ git 원문) 검사를 지키는 시험이 없다(12:42).
+- 브라우저에서 페이지가 어떻게 보이는지는 실제 사용(`review-gate-wording` 18:42)에서 한 번만 봄.
+
+### 뺀 것과 다시 더할 조건
+
+- push 승인 창에 대기를 보이는 것(git-guard 결합) — 필요해지면(진행 중 결정 11:02).
+- 지문을 인자로 받아 통과를 읽은 내용에 묶는 강화(D-12) — 요청보다 큼, 한계로 적음. 통과가 읽은 내용에 묶이지 않는 일이 실제로 문제가 되면.
+- 읽은 것으로 칠 브랜치를 데이터로 받는 칸(진행 중 결정 11:25) — 칸이 V1을 좁히는 길이 되어 넣지 않음.
+- 한쪽만 NUL인 파일의 쪽마다 판정(R3-B1) — NEXT 후보.
+
+### 더 나은 대안
+
+- 없음(타임라인에 적힌 것 없음).
+
+### 이번 변경의 `단순화:` 주석
+
+- `tools/review-page/build_review_page.py:197` — 덩어리가 하나(파일 전체 문맥)인 diff만 받는다. 고칠 때: 100만 줄이 넘는 파일이 대상이 되면 여러 덩어리를 잇는다.
+- `tools/review-page/build_review_page.py:988` — 바꾸는 도중(`os.replace`)의 실패는 앞서 바꾼 파일을 되돌리지 않는다. 고칠 때: 그런 실패가 실제로 생기면 바꾸기 전 원본을 남겨 되돌린다.
+- (`hooks/gate-guard.sh:228`의 `단순화:` 주석은 v4.13에서 온 것 — 이번 변경은 그 아래 정규식에 `review-pass`를 더했을 뿐)
+
+### 측정 로그 · CS 이슈
+
+- 측정 로그 한 행(확인용 작업 `review-gate-wording` 포함). CS 이슈 0건.
