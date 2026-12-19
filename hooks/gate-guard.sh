@@ -548,7 +548,7 @@ review_gate() {
       {
         echo "[gate-guard] review — 닫은 task의 변경을 아직 사용자와 함께 읽지 않았다. L1 쓰기를 막는다(메인·워커):"
         printf '%s' "$list"
-        echo "푸는 길: 그 task의 커밋 범위로 읽기 페이지를 만들어 사용자와 한 덩어리씩 읽는다 → 사용자가 명세 7절의 통과 기준대로 통과시키면 메인이 set-state.sh review-pass <task>(승인 창). 워커는 쓰지 말고 메인에게 보고한다. 통과 뒤 그 task의 칸을 고치면 다시 읽는다. (review-with-user.md)"
+        echo "푸는 길: 그 task의 커밋 범위로 읽기 페이지를 만들어 사용자와 한 덩어리씩 읽는다 → 사용자가 명세 7절의 통과 기준대로 통과시키면 메인이 set-state.sh review-pass <task>(승인 창). 워커는 쓰지 말고 메인에게 보고한다. 통과 뒤 그 task의 칸을 고치거나 줄을 더하거나 빼거나 차례를 바꿔도 다시 읽는다. (review-with-user.md)"
       } >&2 ;;
     3) echo "[gate-guard] review — 지금 작업의 log 파일이 없다: ${out:-$tp/log.md}. 작업 폴더가 없는 브랜치로 바꿨거나 폴더를 옮기거나 지운 경우다. L1 쓰기를 막는다. 푸는 길: 그 작업 폴더가 있는 브랜치로 되돌아가거나, 새 작업이면 새 작업 폴더에 log.md 를 Write 해 등록한다(지금 작업은 보관된다)." >&2 ;;
     2) echo "[gate-guard] review — 지금 작업 log 에 요구 대조 표가 없다. review 방식은 이 표로 task 끝을 안다. templates/log.md 의 '요구 대조' 절을 넣는다(log.md 쓰기는 막히지 않는다)." >&2 ;;
