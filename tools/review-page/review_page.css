@@ -56,7 +56,7 @@ dl.exp dd > ul.talk { background: var(--talk-bg); border-radius: 6px; padding: 8
 details.others { margin: 18px 0 4px; } details.others summary { color: var(--muted); font-size: 14px; }
 ol.commits li { margin-bottom: 10px; }
 .badge.del { color: var(--del-ink); background: var(--del-bg); }
-.ln .cr, .ln .eol { color: var(--muted); font-weight: 400; }
+.cr, .ln .eol { color: var(--muted); font-weight: 400; }
 .ln .eol { font-size: 11px; margin-left: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; }
-.ln .ctl { color: var(--muted); font-weight: 400; font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 2px; margin: 0 1px; }
+.ctl { color: var(--muted); font-weight: 400; font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 2px; margin: 0 1px; }
 .check { font-weight: 700; color: var(--bad); background: var(--del-bg); padding: 6px 12px; border-radius: 6px; }

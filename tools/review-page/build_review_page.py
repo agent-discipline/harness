@@ -15,15 +15,18 @@ python3 build_review_page.py <대상 저장소> <페이지 폴더>
         (c<N>.html·style.css, 장마다 "확인용" 띠) 페이지 폴더 바로 아래는 건드리지 않는다.
         사용자와 읽는 페이지는 ONLY 없이 만든다.
 
-대상 저장소는 바꾸지 않는다 — git 읽기 명령만 쓰고, 객체를 만드는 merge-tree는 임시 객체 폴더에 쓴다.
+대상 저장소는 바꾸지 않는다 — git 읽기 명령만 쓰고, 객체를 만드는 merge-tree는 임시 bare 저장소에서 돌린다.
 git 출력은 bytes로 받아 UTF-8 strict로 풀고 줄은 \\n으로만 가른다. git 속성·설정이 글 파일을 바이너리로
-만들지 않게 diff에 --text를 붙이고, 바이너리는 도구가 내용으로 정한다(옛·새 내용에 NUL 바이트가 있거나
-UTF-8이 아니면 바이너리 — binary_note가 있어야 한다).
+만들지 않게 diff에 --text를 붙이고, 바이너리는 도구가 내용으로 정한다(옛·새 내용에 NUL 바이트가 있으면
+바이너리 — binary_note가 있어야 한다). NUL이 없는데 UTF-8로 풀리지 않는 파일은 binary_note가 있어도 실패.
+페이지에 싣는 모든 글(코드 줄·경로·커밋 제목과 본문·데이터의 설명)의 보이지 않는 글자(유니코드 갈래
+Cc·Cf·Zl·Zp — 탭·LF 뺌)는 U+XXXX 표지로, CR은 ␍ 표지로 싣는다. 빠짐없음 셈·원문 대조는 원문으로 한다.
 검사:
   1 범위의 커밋이 빠짐없다(첫 부모 사슬 = commits, base..head 전체 집합 = 첫 부모 사슬 집합, 빈 범위는 실패)
   2 커밋마다 더하거나 지운 줄이 모두 덩어리에 실렸고, diff로 다시 짠 파일이 git 원문과 같다
   3 합침 커밋이 스스로 만든 줄이 없다 — 부모가 정확히 둘이고, git merge-tree --write-tree <부모1> <부모2>가
-    충돌 없이 끝나며 그 트리가 합침 커밋의 트리와 같다(git 2.38 이상 — 모르면 실패)
+    충돌 없이 끝나며 그 트리가 합침 커밋의 트리와 같다(git 2.38 이상 — 모르면 실패). 다시 합치기는 설정·속성이
+    없는 임시 저장소에서 해, 대상 저장소·사용자의 속성과 merge 설정(드라이버 등)에 좌우되지 않는다
   4 기록 커밋은 정해진 작업 기록 파일만 바꿨고, 그 파일은 보통 파일(모드 100644·100755)이다
   5 덩어리 데이터(겹침·차례·starts·크기·접기·import)
   6 만든 HTML에 표가 없다
@@ -35,6 +38,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 MAX_ROWS = 45  # 안전 상한 — 끊는 기준은 뜻이고, 이 수를 넘으면 실패시켜 다시 끊게 한다
 SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
@@ -99,15 +103,9 @@ def blob_bytes(repo, sha, path):
 
 
 def is_binary(*blobs):
-    """NUL 바이트가 있거나 UTF-8로 풀리지 않는 내용이 하나라도 있으면 바이너리."""
-    for b in blobs:
-        if b"\0" in b:
-            return True
-        try:
-            b.decode("utf-8")
-        except UnicodeDecodeError:
-            return True
-    return False
+    """NUL 바이트가 든 내용이 하나라도 있으면 바이너리. NUL이 없으면 글 파일이고, UTF-8로 풀리지 않으면
+    바이너리로 돌리지 않고 실패시킨다(build_commit)."""
+    return any(b"\0" in b for b in blobs)
 
 
 def changed_files(repo, parent, full):
@@ -230,19 +228,23 @@ def rebuild(rows, side_tag_skip):
 
 # ---------------------------------------------------------------- 글 꾸미기
 
-def esc(s):
-    return html.escape(s, quote=True)
+# 보이지 않거나 글 방향을 바꾸는 글자 — 유니코드 갈래 Cc(제어)·Cf(서식: bidi·영폭 등)·Zl·Zp(줄·문단 가름).
+INVISIBLE_CATS = ("Cc", "Cf", "Zl", "Zp")
+NOT_PLAIN_RE = re.compile("[^\t\n\x20-\x7e]")  # 탭·LF·보이는 ASCII 밖의 글자만 갈래를 본다
 
 
-# 코드 줄에서 보이지 않거나 글 방향을 바꾸는 글자 — bidi 제어 · 영폭 · 탭과 CR을 뺀 C0 제어 · DEL.
-INVISIBLE_RE = re.compile("[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
-
-def esc_code(s):
-    # CR은 HTML이 줄바꿈으로 바꿔 읽으므로 보이는 표지로 싣는다(줄 가운데 CR이 든 줄도 한 줄로 보인다).
-    # 보이지 않는 글자는 U+XXXX 표지로 바꾼다 — 원문 대조·빠짐없음 셈은 바꾸기 전 원문으로 한다.
-    out = esc(s).replace("\r", '<span class="cr">␍</span>')
-    return INVISIBLE_RE.sub(lambda m: '<span class="ctl">U+%04X</span>' % ord(m.group(0)), out)
+def esc(s, plain=False):
+    """페이지에 싣는 모든 글(코드 줄·경로·커밋 제목과 본문·데이터의 설명)을 이스케이프하고, 보이지 않는 글자를
+    U+XXXX 표지로 바꾼다 — 탭은 그대로, LF는 줄 가름. CR은 HTML이 줄바꿈으로 바꿔 읽으므로 ␍ 표지로 싣는다.
+    원문 대조·빠짐없음 셈은 바꾸기 전 원문으로 한다. plain = <title>처럼 마크업을 못 쓰는 자리(표지를 글로만)."""
+    def mark(m):
+        ch = m.group(0)
+        if ch == "\r":
+            return "␍" if plain else '<span class="cr">␍</span>'
+        if unicodedata.category(ch) in INVISIBLE_CATS:
+            return ("U+%04X" if plain else '<span class="ctl">U+%04X</span>') % ord(ch)
+        return ch
+    return NOT_PLAIN_RE.sub(mark, html.escape(s, quote=True))
 
 
 def fmt(s):
@@ -353,18 +355,40 @@ def check_merge_tree(repo, c):
     if len(ps) != 2:
         raise Fail("합침: 커밋 %s 의 부모가 %d개다 — 부모가 둘인 합침만 다룬다, 따로 보여 준다" % (c, len(ps)))
     tree = git(repo, "rev-parse", c + "^{tree}").strip()
-    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").strip()
-    # merge-tree는 합친 결과를 객체로 쓴다 — 대상 저장소를 바꾸지 않게 임시 객체 폴더에 쓰고 원래 객체는 빌려 읽는다.
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip("\n")
+    object_format = git(repo, "rev-parse", "--show-object-format").strip()
+    # 합침 판정이 대상 저장소·사용자의 속성(.gitattributes · info/attributes · 전역 · 시스템)과 merge 설정
+    # (merge.<이름>.driver · merge.default · merge.renames 등)에 좌우되지 않고 드라이버 명령도 돌지 않게,
+    # 설정·속성·템플릿이 없는 임시 bare 저장소에서 합친다. 대상 저장소의 객체는 alternates로 빌려 읽고,
+    # merge-tree가 만드는 객체는 임시 저장소에 쓴다 — 대상 저장소를 바꾸지 않는다.
+    clean = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
     with tempfile.TemporaryDirectory(prefix="review-page-") as tmp:
+        gitdir = os.path.join(tmp, "merge.git")
         try:
-            rc, out = git_raw(repo, "merge-tree", "--write-tree", ps[0], ps[1], ok_codes=(0, 1),
-                              env_extra={"GIT_OBJECT_DIRECTORY": tmp, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects})
+            git_raw(tmp, "init", "-q", "--bare", "--template=", "--object-format=" + object_format, gitdir,
+                    env_extra=clean)
         except Fail as e:
-            raise Fail("합침: 커밋 %s 를 검사하지 못했다 — git merge-tree --write-tree 가 돌지 않는다"
-                       "(git 2.38 이상이 있어야 한다): %s" % (c, e))
-    if rc == 1:
+            raise Fail("합침: 커밋 %s 를 검사하지 못했다 — 임시 저장소를 만들지 못했다: %s" % (c, e))
+        info = os.path.join(gitdir, "objects", "info")
+        os.makedirs(info, exist_ok=True)
+        # 따옴표 꼴로 적어 경로의 : · 줄바꿈 · 따옴표를 git이 한 항목으로 읽게 한다.
+        quoted = b"".join(b"\\" + bytes([x]) if x in b'"\\' else b"\\%03o" % x if x < 0x20 or x == 0x7f
+                          else bytes([x]) for x in objects.encode("utf-8"))
+        with open(os.path.join(info, "alternates"), "wb") as fh:
+            fh.write(b'"' + quoted + b'"\n')
+        env = _git_env()
+        env.update(clean, GIT_DIR=gitdir)
+        r = subprocess.run(["git", *GIT_OPTS, "merge-tree", "--write-tree", ps[0], ps[1]], cwd=tmp, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    rc, out = r.returncode, r.stdout
+    first = out.split(b"\n")[0].decode("ascii", "replace").strip()
+    # rc 1은 충돌일 때도 다른 오류일 때도 나온다 — 충돌이면 stdout 첫 줄이 합친 트리의 OID다.
+    if rc == 1 and re.match("^[0-9a-f]{%d}$" % len(tree), first):
         raise Fail("합침: 커밋 %s 의 두 부모는 충돌 없이 합쳐지지 않는다 — 충돌을 손으로 푼 합침이라"
                    " 스스로 만든 줄이 있을 수 있다, 따로 보여 준다" % c)
+    if rc != 0:
+        raise Fail("합침: 커밋 %s 를 검사하지 못했다 — git merge-tree --write-tree 가 실패했다(rc %d, git 2.38 이상이"
+                   " 있어야 한다): %s" % (c, rc, r.stderr.decode("utf-8", "replace").strip()))
     merged = decode(out, "git merge-tree").split("\n")[0].strip()
     if merged != tree:
         raise Fail("합침: 커밋 %s 의 트리가 두 부모를 git이 다시 합친 트리와 다르다 — 합침이 스스로 바꾼 줄이 있다"
@@ -472,6 +496,9 @@ def build_commit(repo, n, full, data):
         old_b = b"" if letter == "A" else blob_bytes(repo, parent, old_path)
         new_b = b"" if letter == "D" else blob_bytes(repo, full, path)
         binary = is_binary(old_b, new_b)
+        if not binary:  # NUL 없는 글 파일 — UTF-8로 풀리지 않으면 binary_note가 있어도 실패(바이너리로 돌리지 않는다)
+            old_text = decode(old_b, "%s (옛 내용)" % fw)
+            new_text = decode(new_b, "%s (새 내용)" % fw)
         info = {"letter": letter, "old_path": old_path, "old_mode": old_mode, "new_mode": new_mode,
                 "binary": binary, "stat": st, "empty": False, "no_lines": False}
         # 상태별 칸
@@ -495,7 +522,7 @@ def build_commit(repo, n, full, data):
         chunk_html = []
         if binary:
             if not isinstance(f.get("binary_note"), list):
-                raise Fail("%s: 바이너리 파일(옛·새 내용에 NUL 바이트가 있거나 UTF-8 이 아님) — 'binary_note' 칸이 있어야 한다" % fw)
+                raise Fail("%s: 바이너리 파일(옛·새 내용에 NUL 바이트가 있음) — 'binary_note' 칸이 있어야 한다" % fw)
             if chunks:
                 raise Fail("%s: 바이너리 파일에는 덩어리를 두지 않는다" % fw)
             file_html.append(render_file(fi, f, fw, info, chunk_html))
@@ -504,7 +531,6 @@ def build_commit(repo, n, full, data):
         forbid(f, ("binary_note",), fw, "바이너리가 아닌 파일")
 
         rows = full_diff_rows(repo, parent, full, old_path, path, fw)
-        old_text, new_text = old_b.decode("utf-8"), new_b.decode("utf-8")  # is_binary가 풀림을 확인했다
         if rows is None:
             # 덩어리 없는 diff — 내용이 같은 이름 바꿈(R100) · 권한만 바뀜 · 빈 파일 추가·삭제
             if old_text != new_text:
@@ -674,7 +700,7 @@ def render_code(sel):
         eol = "" if r.nl else '<span class="eol">끝 줄바꿈 없음</span>'
         out.append('<span class="ln %s"><span class="no">%s</span><span class="no">%s</span><span class="mk">%s</span><span class="tx">%s</span>%s</span>'
                    % (cls, r.old if r.old is not None else "", r.new if r.new is not None else "", mark,
-                      esc_code(r.text) if r.text else " ", eol))
+                      esc(r.text) if r.text else " ", eol))
     out.append("</pre></div>")
     return "".join(out)
 
@@ -794,7 +820,7 @@ def page(title, body):
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>%s</title><link rel="stylesheet" href="style.css"></head>
 <body><main>%s</main></body></html>
-""" % (esc(title), body)
+""" % (esc(title, plain=True), body)
 
 
 def cov_ok(cov):
@@ -944,7 +970,8 @@ def write_pages(dest, pages, drop_stale):
                 fh.write(text)
         # 단순화: 바꾸는 도중(os.replace)의 실패는 앞서 바꾼 파일을 되돌리지 않는다, 그런 실패가 실제로 생기면 바꾸기 전 원본을 남겨 되돌린다.
         for name in pages:
-            os.replace(tmps.pop(name), os.path.join(dest, name))
+            os.replace(tmps[name], os.path.join(dest, name))
+            del tmps[name]  # 바꾸기가 성공한 뒤에만 뺀다 — 실패한 임시 파일도 finally가 지운다
         if drop_stale:  # 장 수가 줄어 남은 옛 장
             for f in os.listdir(dest):
                 p = os.path.join(dest, f)
