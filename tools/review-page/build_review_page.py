@@ -15,10 +15,12 @@ python3 build_review_page.py <대상 저장소> <페이지 폴더>
         (c<N>.html·style.css, 장마다 "확인용" 띠) 페이지 폴더 바로 아래는 건드리지 않는다.
         사용자와 읽는 페이지는 ONLY 없이 만든다.
 
-대상 저장소는 바꾸지 않는다 — git 읽기 명령만 쓰고, 객체를 만드는 merge-tree는 임시 bare 저장소에서 돌린다.
+대상 저장소의 내용과 객체 목록은 바꾸지 않는다 — git 읽기 명령만 쓰고, 객체를 만드는 merge-tree는 임시 bare
+저장소에서 돌린다(이미 있는 객체 파일의 시각은 git이 읽으면서 갱신할 수 있다).
 git 출력은 bytes로 받아 UTF-8 strict로 풀고 줄은 \\n으로만 가른다. git 속성·설정이 글 파일을 바이너리로
 만들지 않게 diff에 --text를 붙이고, 바이너리는 도구가 내용으로 정한다(옛·새 내용에 NUL 바이트가 있으면
-바이너리 — binary_note가 있어야 한다). NUL이 없는데 UTF-8로 풀리지 않는 파일은 binary_note가 있어도 실패.
+바이너리 — binary_note가 있어야 한다). 바이너리로 처리한 파일은 줄로 보이지 않으므로 stdout의 '바이너리' 줄과
+목차의 빠짐없음 검사 자리에 c<N>·경로로 드러낸다. NUL이 없는데 UTF-8로 풀리지 않는 파일은 binary_note가 있어도 실패.
 페이지에 싣는 모든 글(코드 줄·경로·커밋 제목과 본문·데이터의 설명)의 보이지 않는 글자(유니코드 갈래
 Cc·Cf·Zl·Zp — 탭·LF 뺌)는 U+XXXX 표지로, CR은 ␍ 표지로 싣는다. 빠짐없음 셈·원문 대조는 원문으로 한다.
 검사:
@@ -27,7 +29,8 @@ Cc·Cf·Zl·Zp — 탭·LF 뺌)는 U+XXXX 표지로, CR은 ␍ 표지로 싣는�
   3 합침 커밋이 스스로 만든 줄이 없다 — 부모가 정확히 둘이고, git merge-tree --write-tree <부모1> <부모2>가
     충돌 없이 끝나며 그 트리가 합침 커밋의 트리와 같다(git 2.38 이상 — 모르면 실패). 다시 합치기는 설정·속성이
     없는 임시 저장소에서 해, 대상 저장소·사용자의 속성과 merge 설정(드라이버 등)에 좌우되지 않는다
-  4 기록 커밋은 정해진 작업 기록 파일만 바꿨고, 그 파일은 보통 파일(모드 100644·100755)이다
+  4 기록 커밋은 정해진 작업 기록 파일(작업 폴더의 log·decisions·requirement-spec, NEXT, measurement-log,
+    작업 폴더의 review/ 아래 함께 읽은 페이지)만 바꿨고, 그 파일은 보통 파일(모드 100644·100755)이다
   5 덩어리 데이터(겹침·차례·starts·크기·접기·import)
   6 만든 HTML에 표가 없다
 """
@@ -360,7 +363,8 @@ def check_merge_tree(repo, c):
     # 합침 판정이 대상 저장소·사용자의 속성(.gitattributes · info/attributes · 전역 · 시스템)과 merge 설정
     # (merge.<이름>.driver · merge.default · merge.renames 등)에 좌우되지 않고 드라이버 명령도 돌지 않게,
     # 설정·속성·템플릿이 없는 임시 bare 저장소에서 합친다. 대상 저장소의 객체는 alternates로 빌려 읽고,
-    # merge-tree가 만드는 객체는 임시 저장소에 쓴다 — 대상 저장소를 바꾸지 않는다.
+    # merge-tree가 만드는 객체는 임시 저장소에 쓴다 — 대상 저장소의 내용과 객체 목록을 바꾸지 않는다(이미 있는
+    # 객체 파일의 시각은 git이 갱신할 수 있다).
     clean = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
     with tempfile.TemporaryDirectory(prefix="review-page-") as tmp:
         gitdir = os.path.join(tmp, "merge.git")
@@ -408,7 +412,10 @@ def is_record_path(path, prefix):
     if rest in ("plans/NEXT.md", "measurement-log.md"):
         return True
     parts = rest.split("/")
-    return len(parts) == 4 and parts[0] == "plans" and parts[1] != "" and parts[2] != "" and parts[3] in RECORD_NAMES
+    if len(parts) < 4 or parts[0] != "plans" or "" in parts:
+        return False
+    # 작업 폴더의 기록 파일, 또는 작업 폴더의 review/ 아래(깊이 무관) 함께 읽은 페이지
+    return (len(parts) == 4 and parts[3] in RECORD_NAMES) or (len(parts) >= 5 and parts[3] == "review")
 
 
 def check_records(repo, rv, chain, merges):
@@ -815,6 +822,11 @@ def render_file(fi, f, fw, info, chunk_html):
 
 # ---------------------------------------------------------------- 페이지
 
+def binary_files(read):
+    """[(장 번호, 파일 차례, 경로)] — 바이너리로 처리해 줄로 보이지 않은 파일."""
+    return [(c["n"], fi, p) for c in read for fi, (p, info) in enumerate(c["file_list"]) if info["binary"]]
+
+
 def page(title, body):
     return """<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -926,6 +938,11 @@ def index_page(repo, rv, target, base, head, chain, merges, records, read, built
             b.append('<li><a href="c%d.html">c%d</a> 추가 %d/%d · 삭제 %d/%d</li>' % (c["n"], c["n"], sa, ta, sd, td))
         b.append("</ul>")
         b.append('<p class="cov ok">모든 커밋의 추가·삭제 줄이 그 장의 덩어리에 실렸다(생성 도구가 셈).</p>')
+        bins = binary_files(read)
+        if bins:
+            b.append('<p class="muted">바이너리로 처리해 줄로 보이지 않은 파일 %d개 — 줄 셈에 넣지 않았다(binary_note로 설명)</p><ul>%s</ul>'
+                     % (len(bins), "".join('<li><a href="c%d.html#f%d">c%d</a> <code>%s</code></li>' % (n, fi + 1, n, esc(p))
+                                           for n, fi, p in bins)))
         if merges:
             b.append('<p class="muted">범위에 합침 커밋이 있어 base→head 전체 diff 합계를 내지 않는다 — 합침이 끌어온 변경이 섞인다.</p>')
         else:
@@ -1057,7 +1074,7 @@ def run(repo_arg, out):
         os.makedirs(check, exist_ok=True)
         try:
             write_pages(check, pages, drop_stale=False)
-        except Fail:
+        except Exception:  # OSError가 아닌 실패(예: 인코딩)에도 새로 만든 빈 check/를 남기지 않는다
             if made:
                 os.rmdir(check)
             raise
@@ -1073,6 +1090,9 @@ def run(repo_arg, out):
     sd = sum(c["cov"]["del"][0] for c in read)
     td = sum(c["cov"]["del"][1] for c in read)
     lines.append("추가 %d/%d · 삭제 %d/%d · 기록 커밋 %d" % (sa, ta, sd, td, len(records)))
+    bins = binary_files(read)
+    if bins:
+        lines.append("바이너리로 처리해 줄로 보이지 않은 파일 %d개: %s" % (len(bins), " · ".join("c%d %s" % (n, p) for n, _, p in bins)))
     if only is not None:
         lines.append("확인용 — 완성 페이지 아님")
     print("\n".join(lines))
