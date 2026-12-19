@@ -115,7 +115,7 @@ is_claude_deploy_path() { # <canonical file> → rc 0/1/2
   case "$rel_lc" in
     core.md|history.md|claude.md) return 0 ;;    # 정책·부트스트랩 (최고 blast radius)
     settings.json|settings.local.json) return 0 ;;  # 훅 등록 — 직접수정 차단
-    hooks/*|playbooks/*|templates/*) return 0 ;;
+    hooks/*|playbooks/*|templates/*|tools/*) return 0 ;;
   esac
   return 1
 }

@@ -2,7 +2,7 @@ a482b885eb9f790650845f61a2873cecbd7da0e1415c68841f39f99c0bc022e1  baseline.manif
 f211184fe40bf182b2453af9fc525cf43388617c551186c7e0bb75509f49e112  cases/codex-scan.sh
 33fdc734d0ded82ba500eb94d4d6586e8115dfc888a0c744556d29ed8e7e8656  cases/cwd-resolution.sh
 b6caa715e1208da58725ad951f526a4ffef402ddf4725e1035461cdd6ae47ce9  cases/decision-reread.sh
-fb1a0620661f25255445203787eaada0c0cb6421af0a21ce5c7dee1f4d4e49b6  cases/deploy-core-size.sh
+4fb8b88a91d89b3c73b4b7c7e2a018654eee1f6ca777a39b06a41cac1bec3beb  cases/deploy-core-size.sh
 dbb769f9ba80c4318fa9b4278328373249d990124dc18f87834a19d34791fe04  cases/detect-layer.sh
 c2f08c31dc2e0bdce93740f6b5464f75f35827ea9cce9495b76b72a108ed8c0a  cases/gate-guard.sh
 b8f9275979d0bddaad36acc8ccc418fb5c97ce48c5520982edb82d6ef167466b  cases/git-guard.sh
@@ -24,7 +24,7 @@ a4f6fefd798dca2c2fbd489036a95e29c1ba1a8e2411ab4c40df1e9e67480e94  fixtures/legac
 43a969b2e2169e61b1fbe03aee145b18b9a8a516d581e827fa680fdc49130642  fixtures/legacy/session-mode-guard.sh
 d69ad2083550f70bc7b10def90ccefad741afc5e19202317d946d6ad8e236fd5  fixtures/legacy/state-lib.sh
 33fb48e4ef51b817abff20cac2f07fd85711ae56c3e49f7892fb486da5bb247e  lib.sh
-99a8716aa12b0a817d8687767aae2a646c1a34d33e51aef69c42a402512285e7  run.sh
+e74926e3531effc9b1a9b8892d31f3ce6334bed56e0c5668cbe2f5368c25e726  run.sh
 # test: test_cr_01
 # test: test_cr_02
 # test: test_cr_03

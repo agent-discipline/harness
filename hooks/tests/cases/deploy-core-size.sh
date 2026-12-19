@@ -12,18 +12,19 @@ DC_NOTICE_PREFIX='[deploy] 알림:'
 
 # ── 셋업 ─────────────────────────────────────────────────────────────────────
 # 저장소 사본을 $SANDBOX/harness 에 만든다. hooks/ 는 작업 트리의 것을 통째로(deploy.sh 가 무엇을 쓰는지 보지 않으므로),
-# manifest 의 나머지(HISTORY.md, playbooks, templates, agents)는 최소 더미. 임시 HOME 에 .claude 를 둔다.
+# manifest 의 나머지(HISTORY.md, playbooks, templates, agents, tools)는 최소 더미. 임시 HOME 에 .claude 를 둔다.
 dc_setup() {
   command -v python3 >/dev/null 2>&1 || skip_test no-python3-for-fixture
   DC_HARNESS="$SANDBOX/harness"
   DC_HOME="$SANDBOX/dchome"
-  mkdir -p "$DC_HARNESS/src" "$DC_HARNESS/playbooks" "$DC_HARNESS/templates" "$DC_HARNESS/agents" "$DC_HOME/.claude"
+  mkdir -p "$DC_HARNESS/src" "$DC_HARNESS/playbooks" "$DC_HARNESS/templates" "$DC_HARNESS/agents" "$DC_HARNESS/tools" "$DC_HOME/.claude"
   cp -a "$HOOKS_DIR" "$DC_HARNESS/hooks"
   [ -f "$DC_HARNESS/hooks/deploy.sh" ] || fail dc-setup-deploy-missing
   printf '# HISTORY\n' > "$DC_HARNESS/HISTORY.md"
   printf '# playbook\n' > "$DC_HARNESS/playbooks/dummy.md"
   printf '# template\n' > "$DC_HARNESS/templates/dummy.md"
   printf '# agent\n' > "$DC_HARNESS/agents/dummy.md"
+  printf '# tool\n' > "$DC_HARNESS/tools/dummy.md"   # manifest 의 tools(review 방식 — 페이지 생성 도구)
 }
 
 # src/core.md 를 정확히 <N> 글자로 쓴다. <kind> = ascii('x') | hangul('가' — UTF-8 3바이트).
