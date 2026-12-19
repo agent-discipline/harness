@@ -803,3 +803,93 @@ test_rp_14_only_narrows_line_checks_but_never_the_range_check() { # design 5.2 O
   rp_assert_absent rp14-only-no-index index.html c2.html
   rp_assert_no_table rp14-only
 }
+
+# ── rp_15 · 고친 파일의 지운 줄 덩어리 `old_lines` (메인 판정으로 더해진 계약) ──
+# 계약: M · R 파일의 덩어리도 `lines` 대신 `old_lines: [시작, 끝]`(부모 쪽 줄 번호)을 가질 수 있다.
+#   가리키는 옛 줄은 모두 이 커밋이 지운 줄 · `starts` 는 그 옛 첫 줄에서 · 실린 지운 줄은 실린 것으로 센다 ·
+#   상한 45 줄은 같다 · chunks 차례 = 페이지 차례, old_lines 덩어리는 그 삭제가 일어난 자리(앞뒤 lines 덩어리 사이).
+# 고정 자료(손으로 적음): 옛 파일 80 줄 = h-1..h-3(옛 1~3) · del-1..del-74(옛 4~77) · t-1..t-3(옛 78~80)
+#   새 파일 7 줄 = added-top(새 1) · h-1..h-3(새 2~4) · t-1..t-3(새 5~7) → 추가 1 · 삭제 74.
+#   지운 74 줄은 새 4 줄과 5 줄 사이에서 일어났다 — 맞는 차례 = lines[1,4] · old_lines … · lines[5,7].
+rp15_commit() { # → RP15_C (지운 커밋) · RP_BASE = 그 부모
+  local i old new
+  old=$'h-1\nh-2\nh-3\n'
+  for i in $(seq 1 74); do old="${old}del-$i"$'\n'; done
+  old="${old}"$'t-1\nt-2\nt-3\n'
+  new=$'added-top\nh-1\nh-2\nh-3\nt-1\nt-2\nt-3\n'
+  rp_put big.txt "$old"
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put big.txt "$new"
+  RP15_C=$(rp_commit delete-block)
+  rp_fixture_numstat "$RP_BASE" "$RP15_C" "1 74" rp15-fixture
+  [ "$(rp_count "$RP_BASE:big.txt")" = "80" ] || fail rp15-fixture-old-80
+}
+rp15_chunk() { # <lines|old_lines> <시작> <끝> <starts> → 덩어리 JSON 한 줄
+  jq -cn --arg k "$1" --argjson a "$2" --argjson b "$3" --arg s "$4" \
+    '{($k): [$a, $b], starts: $s, title: "덩어리", what: ["시험 덩어리"], why: ["시험"]}'
+}
+rp15_write() { # <덩어리 JSON...> → 새 페이지 폴더에 review.json · c1.json(big.txt 를 M 으로, 덩어리는 손으로)
+  local chunks; chunks=$(printf '%s\n' "$@" | jq -cs '.')
+  rp_review "$RP_BASE" "$RP15_C" "$RP15_C"
+  rp_cjson 1 "$RP15_C" "$(jq -cn --argjson c "$chunks" \
+    '{path: "big.txt", role: ["시험 파일"], imports_note: "import 없음", why_change: ["시험으로 고침"], chunks: $c}')"
+}
+rp15_fails() { # <assert-id> — exit 1 · 실패: · traceback 아님 · 아무것도 안 씀
+  rp_run
+  rp_assert_fail "$1"
+  rp_assert_no_pages "$1-no-pages"
+}
+
+test_rp_15a_old_lines_chunks_cover_a_long_deleted_block_in_modified_file() { # (a)
+  rp_setup
+  rp15_commit
+  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 4 48 del-1)" \
+    "$(rp15_chunk old_lines 49 77 del-46)" "$(rp15_chunk lines 5 7 t-1)"
+  rp_run
+  rp_assert_ok rp15a 1 74
+  assert_file_contains "$RP_OUT/c1.html" 'del-1' rp15a-first-deleted-on-page
+  assert_file_contains "$RP_OUT/c1.html" 'del-45' rp15a-chunk1-last-on-page
+  assert_file_contains "$RP_OUT/c1.html" 'del-74' rp15a-last-deleted-on-page
+  assert_file_contains "$RP_OUT/c1.html" 'added-top' rp15a-added-on-page
+}
+
+test_rp_15b_missing_old_lines_chunk_reports_unshown_deleted_lines() { # (b)
+  rp_setup
+  rp15_commit
+  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 4 48 del-1)" "$(rp15_chunk lines 5 7 t-1)"
+  rp15_fails rp15b
+  assert_stderr_match "$RP_W_LOST" rp15b-lost-word
+  assert_stderr_match 'del-74' rp15b-line-text
+}
+
+test_rp_15c_old_lines_range_with_an_undeleted_old_line_fails() { # (c) 옛 3 줄 h-3 은 지우지 않았다 — 두 덩어리 모두 ≤45
+  rp_setup
+  rp15_commit
+  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 3 47 h-3)" \
+    "$(rp15_chunk old_lines 48 77 del-45)" "$(rp15_chunk lines 5 7 t-1)"
+  rp15_fails rp15c
+}
+
+test_rp_15d_old_lines_chunk_over_45_lines_fails() { # (d) 46 줄 + 28 줄 — 모두 지운 줄, 상한만 어김
+  rp_setup
+  rp15_commit
+  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk old_lines 4 49 del-1)" \
+    "$(rp15_chunk old_lines 50 77 del-47)" "$(rp15_chunk lines 5 7 t-1)"
+  rp15_fails rp15d
+}
+
+test_rp_15e_lines_chunks_alone_cannot_pass_the_long_deletion() { # (e) 대조군 — 지운 74 줄이 어느 lines 덩어리에 붙어도 45 를 넘는다
+  rp_setup
+  rp15_commit
+  rp15_write "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk lines 5 7 t-1)"
+  rp15_fails rp15e
+}
+
+test_rp_15f_old_lines_chunks_out_of_place_fail() { # (f) 차례 — old_lines 덩어리를 lines[1,4] 앞에 두면 삭제 자리와 맞지 않는다
+  rp_setup
+  rp15_commit
+  rp15_write "$(rp15_chunk old_lines 4 48 del-1)" "$(rp15_chunk old_lines 49 77 del-46)" \
+    "$(rp15_chunk lines 1 4 added-top)" "$(rp15_chunk lines 5 7 t-1)"
+  rp15_fails rp15f
+}
