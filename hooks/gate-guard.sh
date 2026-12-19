@@ -484,7 +484,7 @@ reread_gate() {
 # 요구 대조 차단(v4.10 — 명세 6.1 ②): log.md 쓰기를 지켜보지 않고 판정할 때마다 지금 글자를 읽는다(Bash 로 쓴 log 도 같다).
 #   읽는 log = TASK_PATH + 사이드카 <sid>.req-check-paths 의 폴더(state_reqcheck_findings — 폴더마다 파서 한 번).
 #   PreToolUse L1 쓰기만 — 여기 닿은 것은 L0(log.md 자체 포함) · 상태파일 · 고정 지시 · SPEC · MODE 판정을 이미 통과했다.
-#   메인 · 워커 구분 없음(내용 판정). 부르는 자리 = auto(reread_gate 앞) · lazy Pre(PENDING 판정 앞).
+#   메인 · 워커 구분 없음(내용 판정). 부르는 자리 = auto(reread_gate 앞) · review(review_gate 앞) · lazy Pre(PENDING 판정 앞).
 #   위반(닫음 + 넷째 칸 빈 칸) 또는 판정 불가(C2 ② — 꼴 틀림 · 읽기 불가 · 사이드카 손상) → exit 2 + stderr(task · 행 · 경로 ·
 #   까닭 · 푸는 길 · 머리 줄 까닭이면 기대 머리 줄 · 사이드카 판정 불가면 사용자에게 요청). DEBT=1(긴급) → 막지 않고 stderr 한 줄
 #   (위반 · 판정 불가 수 · 생략한 검증) + stdout 에 additionalContext JSON 한 덩어리
@@ -569,7 +569,7 @@ set_pending() {
 
 # 구현 주체 알림(implementation-by-workers task 03 — core §5): 메인이 L1 파일을 직접 쓰려 할 때 "구현은 워커에게"를
 #   **세션·작업 폴더(TASK_PATH)마다 한 번** 알린다. **막지 않는다** — 호출부는 이 함수 뒤에 그대로 exit 0 한다.
-#   부르는 자리 = auto 분기의 reread_gate 통과 뒤 하나뿐이다: 그 앞의 차단·ask·L0·PostToolUse·Bash 경로는 모두 이미
+#   부르는 자리 = auto 분기와 review 분기의 reread_gate 통과 뒤 둘이다: 그 앞의 차단·ask·L0·PostToolUse·Bash 경로는 모두 이미
 #   종료했고 lazy 는 부르지 않는다. 여기서는 PreToolUse · 메인(agent_id 없음·빈 값·null — reread_gate 와 같은 기준) ·
 #   긴급 아님(DEBT≠1) 만 더 본다.
 #   왜 일반 echo 가 아니라 JSON 인가: 통과(exit 0)하면서 낸 일반 stdout·stderr 는 모델에게 보이지 않고
@@ -671,7 +671,7 @@ worker_notice() {
 
 # 워커 쓰기 알림(작업마다 게이트 상태 1단계 — 설계 4.4 "Edit/Write L1 분기" · 6 (c)): 워커의 L1 쓰기는 메인의 **지금 작업** 합의로
 #   판정된다. 보관한 작업이 하나 이상이면 워커가 다른 작업의 일을 하고 있을 수 있어, 판정을 통과한 워커 PreToolUse 에 한해
-#   stdout 에 additionalContext JSON 하나를 낸다. **막지 않는다** — 부르는 자리는 auto 통과 · lazy Pre 통과 뒤. 메인은 대상 아님.
+#   stdout 에 additionalContext JSON 하나를 낸다. **막지 않는다** — 부르는 자리는 auto 통과 · review 통과 · lazy Pre 통과 뒤. 메인은 대상 아님.
 #   요구 대조가 긴급(DEBT=1) 알림 JSON 을 이미 냈으면(RQ_NOTICED) 내지 않는다 — stdout 에 JSON 두 덩어리를 두지 않게.
 #   실패(jq 등)는 조용히 통과(worker_notice 와 같은 실패 정책 — 알림은 안내일 뿐).
 RQ_NOTICED=0

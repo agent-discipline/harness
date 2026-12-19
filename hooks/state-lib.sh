@@ -766,20 +766,30 @@ state_reqcheck_findings() { # <state_dir> <sid> <task_path>
 #   칸 다루기(지문 재료의 유일한 규칙): ① 줄 앞뒤 공백 · 탭 · CR 을 뗀다 ② 뗀 줄에 제어 바이트(0x01–0x08 · 0x0B–0x1F · 0x7F —
 #   줄 가운데 CR 포함)가 있으면 rc 1 ③ `\|` 를 0x01 로 바꿔 `|` 로 다섯 칸을 가르고 칸마다 앞뒤 공백 · 탭 · CR 을 뗀 뒤 0x01 을
 #   `\|` 두 글자로 되돌린다(그 밖은 바이트 그대로) ④ task · 원문 위치 · 요구 · 만든 곳 칸 안에 탭이 남으면 rc 1(바꾸지 않는다).
-#   rc 1 = 판정 불가(stdout 까닭 한 줄 — 파서의 까닭 그대로 · 칸 검사 까닭 · 줄 뽑기 실패) · rc 2 = 표지 없음(파일은 있다)
+#   rc 1 = 판정 불가(stdout 까닭 한 줄 — 파서의 까닭 그대로 · 칸 검사 까닭 · 줄 뽑기 실패 · 파일 어디든 NUL 바이트 — 표지 없음보다 앞선다)
+#   · rc 2 = 표지 없음(파일은 있다)
 #   · rc 3 = log 파일 없음(파서를 부르기 전에 본다 — 심링크는 "있음"으로 보고 파서가 rc 1).
 #   두 읽기 사이에 파일이 바뀌어 표를 못 찾거나 줄 수가 파서와 어긋나면 rc 1. 줄은 성공했을 때만 낸다.
 state_review_rows() { # <log.md> → rc 0/1/2/3
-  local f="${1:-}" scan scan_rc=0 out arc=0 line rest total got
+  local f="${1:-}" scan scan_rc=0 nul out arc=0 line rest total got
   [ -n "$f" ] || { printf '%s\n' "log 경로가 비었음"; return 1; }
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then return 3; fi
   scan=$(state_reqcheck_scan "$f") || scan_rc=$?
   case "$scan_rc" in
-    0) ;;
+    0|2) ;;
     1) printf '%s\n' "${scan:-요구 대조 표 판정 불가: $f}"; return 1 ;;
-    2) return 2 ;;
     *) printf '%s\n' "요구 대조 표 판정 불가(파서 rc $scan_rc): $f"; return 1 ;;
   esac
+  # NUL 바이트 — macOS awk 는 NUL 에서 줄을 잘라 뒤 글자를 조용히 버린다(파서 · 아래 awk 모두). 파서가 정규 파일임을 본 뒤
+  #   파일 전체를 센다. 하나라도 있거나 세기가 실패하면 판정 불가.
+  nul=$(set -o pipefail; LC_ALL=C tr -cd '\000' < "$f" 2>/dev/null | wc -c) || nul=""
+  nul="${nul//[[:space:]]/}"
+  case "$nul" in
+    0) ;;
+    ''|*[!0-9]*) printf '%s\n' "log.md NUL 검사 실패(읽기): $f"; return 1 ;;
+    *) printf '%s\n' "log.md 에 NUL 바이트 ${nul}개 — awk 가 NUL 뒤를 버려 표를 끝까지 읽을 수 없음: $f"; return 1 ;;
+  esac
+  [ "$scan_rc" = 0 ] || return 2
   # awk: 표지 줄 = 줄 전체(앞뒤 공백 · 탭 · CR 무시)가 표지인 줄 · 표지와 머리 줄 사이 빈 줄 건너뛰기 · 머리 줄 · 구분 줄 다음
   #   `|` 로 시작하는 줄까지가 표 — 파서와 같은 규칙. 표지 줄은 파일 끝까지 센다(하나가 아니면 그 사이 바뀐 것).
   out=$(_RQ_M="$REQCHECK_MARKER" _RQ_H="$REQCHECK_HEADER" LC_ALL=C awk '
@@ -815,7 +825,7 @@ state_review_rows() { # <log.md> → rc 0/1/2/3
   while IFS= read -r line; do
     case "$line" in OPEN$'\t'*) ;; *) continue ;; esac
     rest="${line#OPEN$'\t'}"; total="${rest##*$'\t'}"; rest="${rest%$'\t'*}"; rest="${rest%$'\t'*}"
-    got=$(printf '%s\n' "$out" | _RV_T="$rest" LC_ALL=C awk -F '\t' '{ t = $1; gsub(/\\\|/, "\001", t); if (t == ENVIRON["_RV_T"]) n++ } END { print n + 0 }') || got=""
+    got=$(printf '%s\n' "$out" | _RV_T="$rest" LC_ALL=C awk -F '\t' '{ t = $1; gsub(/\\\|/, "\001", t); if ((t "") == (ENVIRON["_RV_T"] "")) n++ } END { print n + 0 }') || got=""
     [ "$got" = "$total" ] || { printf '%s\n' "줄 뽑기 실패 — 파서와 줄 수가 어긋남(읽는 사이 log 가 바뀜): $f"; return 1; }
   done <<< "$scan"
   [ -z "$out" ] || printf '%s\n' "$out"
@@ -842,7 +852,7 @@ state_review_fingerprint() { # <task> <재료 줄들> → rc 0/1
 #   (stdout log 경로) · 2 표지 없음 · 4 대기(stdout 대기 task 줄마다, 처음 나온 차례) · 5 열림 줄 없음(대기 없음 — 줄이 없는 표
 #   포함) · 0 통과(대기 없음 · 열림 줄 하나 이상). rc 0 · 2 · 5 는 stdout 없음. 부르는 쪽은 rc 로만 가르고 예상 밖 rc 는 판정 불가로 다룬다.
 state_review_waiting() { # <state> <작업 폴더> → rc 0/1/2/3/4/5
-  local st="${1:-}" dir="${2:-}" f rows rrc=0 summary opens task mat fp grc waiting=""
+  local st="${1:-}" dir="${2:-}" f rows rrc=0 summary opens closed task mat fp grc waiting=""
   [ -n "$dir" ] || { printf '%s\n' "지금 작업 없음(TASK_PATH 빈 값)"; return 1; }
   f="$dir/log.md"
   rows=$(state_review_rows "$f") || rrc=$?
@@ -862,9 +872,10 @@ state_review_waiting() { # <state> <작업 폴더> → rc 0/1/2/3/4/5
     || { printf '%s\n' "줄 세기 실패: $f"; return 1; }
   opens="${summary%%$'\n'*}"
   case "$opens" in ''|*[!0-9]*) printf '%s\n' "줄 세기 실패: $f"; return 1 ;; esac
+  closed=""; case "$summary" in *$'\n'*) closed="${summary#*$'\n'}" ;; esac   # 둘째 줄부터(외부 명령 없이 — 실패가 "대기 없음"으로 새지 않게)
   while IFS= read -r task; do
     [ -n "$task" ] || continue
-    mat=$(printf '%s\n' "$rows" | _RV_T="$task" LC_ALL=C awk -F '\t' '$1 == ENVIRON["_RV_T"] { print $3 "\t" $4 "\t" $5 }') \
+    mat=$(printf '%s\n' "$rows" | _RV_T="$task" LC_ALL=C awk -F '\t' '($1 "") == (ENVIRON["_RV_T"] "") { print $3 "\t" $4 "\t" $5 }') \
       || { printf '%s\n' "줄 뽑기 실패: $task"; return 1; }
     fp=$(state_review_fingerprint "$task" "$mat") || { printf '%s\n' "지문 계산 실패: $task"; return 1; }
     grc=0; grep -qxF -- "REVIEWED=$fp $dir" "$st" 2>/dev/null || grc=$?
@@ -873,7 +884,7 @@ state_review_waiting() { # <state> <작업 폴더> → rc 0/1/2/3/4/5
       1) waiting+="$task"$'\n' ;;
       *) printf '%s\n' "상태 파일을 읽을 수 없음: $st"; return 1 ;;
     esac
-  done <<< "$(printf '%s\n' "$summary" | sed '1d')"
+  done <<< "$closed"
   if [ -n "$waiting" ]; then printf '%s' "$waiting"; return 4; fi
   [ "$opens" -gt 0 ] || return 5
   return 0

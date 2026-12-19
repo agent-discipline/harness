@@ -302,7 +302,7 @@ if [ "$CMD" = "review-pass" ]; then
     *) echo "[set-state] review — 요구 대조 표를 판정할 수 없다: ${RP_ROWS%%$'\n'*}. 표를 templates/log.md 꼴로 고친다. 통과 기록 없음 — 상태 무변경." >&2; exit 2 ;;
   esac
   # 그 task 의 줄(task 칸과 바이트 그대로 같은 줄) — 줄 수 · 열림 수 · 지문 재료.
-  RP_COUNTS=$(printf '%s\n' "$RP_ROWS" | _RV_T="$TASK_IN" LC_ALL=C awk -F '\t' '$1 == ENVIRON["_RV_T"] { n++; if ($2 == "열림") o++ } END { print n + 0, o + 0 }') \
+  RP_COUNTS=$(printf '%s\n' "$RP_ROWS" | _RV_T="$TASK_IN" LC_ALL=C awk -F '\t' '($1 "") == (ENVIRON["_RV_T"] "") { n++; if ($2 == "열림") o++ } END { print n + 0, o + 0 }') \
     || { echo "[set-state] 표 읽기 실패 — 통과 기록 없음. 상태 무변경." >&2; exit 1; }
   RP_N="${RP_COUNTS% *}"; RP_OPEN="${RP_COUNTS#* }"
   review_judge "$RP_TP"
@@ -313,7 +313,7 @@ if [ "$CMD" = "review-pass" ]; then
   if [ "$RP_OPEN" != 0 ]; then
     echo "[set-state] 그 task는 아직 끝나지 않음 — 줄이 모두 닫음이어야 한다('$TASK_IN' 열림 $RP_OPEN/$RP_N). 대기: $RP_WAIT. 상태 무변경." >&2; exit 2
   fi
-  RP_MAT=$(printf '%s\n' "$RP_ROWS" | _RV_T="$TASK_IN" LC_ALL=C awk -F '\t' '$1 == ENVIRON["_RV_T"] { print $3 "\t" $4 "\t" $5 }') \
+  RP_MAT=$(printf '%s\n' "$RP_ROWS" | _RV_T="$TASK_IN" LC_ALL=C awk -F '\t' '($1 "") == (ENVIRON["_RV_T"] "") { print $3 "\t" $4 "\t" $5 }') \
     || { echo "[set-state] 표 읽기 실패 — 통과 기록 없음. 상태 무변경." >&2; exit 1; }
   RP_FP=$(state_review_fingerprint "$TASK_IN" "$RP_MAT") || { echo "[set-state] 지문 계산 실패 — 통과 기록 없음. 상태 무변경." >&2; exit 1; }
   # 잠금 안에서 TASK_PATH 가 읽은 때와 같은지 다시 본다(선행 검사와 기록 사이에 등록이 끼면 rc 2 — 통과가 새 작업으로 가지 않게).
