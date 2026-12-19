@@ -42,7 +42,7 @@
 
 ## 3. 기준소스 (필수)
 
-- 앞선 합의: `docs/plans/2026-12-18/reading-review/requirement-spec.md`·`log.md`·`decisions.md`. 도구의 출발점: `/Users/kado/workspace/docs/reviews/tools/build_pr_review.py`·`pr_review.css`(읽기만 — 하네스로 옮길 때는 새 파일로).
+- 앞선 합의: `docs/plans/2026-12-18/reading-review/requirement-spec.md`·`log.md`·`decisions.md`. 도구의 출발점: 이 저장소 밖에 있던 PR 리뷰 페이지 생성 도구 `build_pr_review.py`·`pr_review.css`(읽기만 — 하네스로 옮길 때는 새 파일로).
 - 하네스: `hooks/`(state-lib·set-state·gate-guard·reinject-mode·task-mode-guard·session-mode-guard)와 `hooks/tests/`, `src/core.md`, `playbooks/implementation-lazymode.md`·`task-units.md`·`review.md`·`writing/`, `templates/requirement-spec.md`·`log.md`, `hooks/deploy.sh`, README·HISTORY.
 
 ## 4. 금지영역 (필수)
