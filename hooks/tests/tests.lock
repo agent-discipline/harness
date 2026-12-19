@@ -7,6 +7,7 @@ dbb769f9ba80c4318fa9b4278328373249d990124dc18f87834a19d34791fe04  cases/detect-l
 c2f08c31dc2e0bdce93740f6b5464f75f35827ea9cce9495b76b72a108ed8c0a  cases/gate-guard.sh
 b8f9275979d0bddaad36acc8ccc418fb5c97ce48c5520982edb82d6ef167466b  cases/git-guard.sh
 249855a1c8774c206479d28b350b3b757ef6f59c6e3a2eb3534b98b95f781c23  cases/misc-guards.sh
+028047f31eb990733bdc65c2d6cc64c8affcc27efd535f2c914dd9003da24399  cases/project-page.sh
 711a27ad0ab98447f38a6f59fa9b17fd1dd176bd1163fb0ef5f176e9d8837047  cases/req-check-gate.sh
 2afa307fd90ca6e986d9f97c7b64f883392a6e3dc0dd032422426317dd7d0233  cases/req-check-writer.sh
 6bc72a4f5f814aaa5fc66dc619b111d6a4baafdf48dc41f62253c64ef1b94b4b  cases/req-check.sh
@@ -384,6 +385,30 @@ e74926e3531effc9b1a9b8892d31f3ce6334bed56e0c5668cbe2f5368c25e726  run.sh
 # test: test_gt_97
 # test: test_gt_98
 # test: test_gt_99
+# test: test_pp_01_full_assignment_and_full_lines_write_map_and_unit_page
+# test: test_pp_02_unassigned_file_fails_listing_it
+# test: test_pp_03_file_in_two_units_fails_naming_both_units
+# test: test_pp_04_skip_unit_without_reason_is_input_error
+# test: test_pp_05_pattern_matching_no_file_is_input_error
+# test: test_pp_06_single_star_stops_at_slash_double_star_crosses
+# test: test_pp_07_missing_lines_in_read_unit_fail
+# test: test_pp_08_overlapping_lines_in_read_unit_fail
+# test: test_pp_09_chunk_on_file_outside_the_unit_fails
+# test: test_pp_10_read_unit_without_data_is_shown_as_not_read_yet
+# test: test_pp_11_failed_check_leaves_existing_html_byte_for_byte
+# test: test_pp_12_page_shows_committed_content_not_working_tree
+# test: test_pp_13_pages_have_no_table_and_escape_text
+# test: test_pp_14_target_repo_status_and_head_unchanged
+# test: test_pp_15_invalid_input_exits_2
+# test: test_pp_16_chunk_lines_beyond_file_end_fail
+# test: test_pp_17_reserved_unit_ids_are_input_errors
+# test: test_pp_18_page_folder_inside_target_repo_is_input_error
+# test: test_pp_19_successful_run_removes_stale_unit_pages_only
+# test: test_pp_20_double_star_slash_matches_zero_folders
+# test: test_pp_21_page_folder_symlink_into_target_repo_is_input_error
+# test: test_pp_22_sibling_folder_with_repo_path_prefix_is_allowed
+# test: test_pp_23_read_unit_is_labelled_on_the_map
+# test: test_pp_24_case_variant_path_into_target_repo_is_input_error
 # test: test_rg_a01_task_path_only_gives_its_log
 # test: test_rg_a02_task_path_first_then_sidecar_lines_in_order
 # test: test_rg_a03_duplicates_keep_first_occurrence_only

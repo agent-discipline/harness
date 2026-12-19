@@ -130,7 +130,7 @@
 | `playbooks/reading-test.md` | 규칙 문서(정의 = `writing/rule-docs.md`)를 고친 작업을 검증할 때 · 정책 문서 지적을 재현할 때 |
 | `playbooks/refactoring.md` | 리팩토링 작업 착수 시 (고정 순서 자기완결) |
 | `playbooks/implementation-lazymode.md` | 모드 lazy |
-| `playbooks/review-with-user.md` | 모드 review · PR을 함께 읽을 때 |
+| `playbooks/review-with-user.md` | 모드 review · PR·프로젝트를 함께 읽을 때 |
 | `playbooks/open-source.md` | 외부 OSS 기여·PR |
 | `playbooks/design-taste.md` | 리뷰 설계 렌즈·리팩토링 그룹핑 대화·새 파일 구조/이름 설계 |
 | `playbooks/issue-archive.md` | L1 사이클 마감(검증 완료 후) — CS 이슈 아카이브 |

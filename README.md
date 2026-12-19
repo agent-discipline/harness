@@ -165,6 +165,7 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
 │   ├── reading-test.md        #   규칙 문서를 고친 뒤의 읽기 시험 — 바뀌어야 할 사례와 건드리면 안 되는 사례, 고치기 전 문서와의 비교
 │   ├── implementation-lazymode.md  # lazy: 매 diff 주관식 이해 게이트 + 판정 워커
 │   ├── review-with-user.md    #   함께 읽는 리뷰 — PR·커밋 범위를 페이지와 대화로 한 덩어리씩 빠짐없이 · review 방식의 task 경계와 통과 기준
+│   ├── project-review.md      #   프로젝트 리뷰 — 지도 → 공통 코드 → 도메인(API 하나를 끝까지, 나머지는 다른 점만) → 도메인을 가로지르는 흐름 차례로 함께 읽기 · 모든 파일은 정확히 한 단위에 (절차 규칙 — 막는 훅 없음 · core §8 표의 review-with-user.md 줄이 프로젝트 읽기도 가리킨다)
 │   ├── open-source.md         #   외부 OSS 기여 절차
 │   ├── design-taste.md        #   설계 취향 카탈로그 (리뷰 렌즈·그룹핑 대화)
 │   ├── issue-archive.md       #   사이클 마감 — log의 CS 이슈를 study-note issue/로 추상화 아카이브(append-only·카드별 커밋)
@@ -175,7 +176,7 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
 │   ├── measurement-log.md     #   측정 로그 최초 생성용
 │   └── next.md                #   프로젝트 docs/plans/NEXT.md — 검증 완료 후 다음 작업 전망(문제·방법론·대처·우선순위)
 ├── tools/
-│   └── review-page/           #   함께 읽는 리뷰 페이지 도구 — build_review_page.py(python3 표준 라이브러리 · 빠짐없음 검사) · review_page.css (v4.14, deploy 대상 → ~/.claude/tools/)
+│   └── review-page/           #   함께 읽는 리뷰 페이지 도구 — build_review_page.py(python3 표준 라이브러리 · 빠짐없음 검사) · build_project_page.py(프로젝트 리뷰 — 지도와 단위 페이지 · 파일 배정과 줄 검사) · review_page.css (v4.14, deploy 대상 → ~/.claude/tools/)
 ├── agents/
 │   └── explorer.md            #   탐색 전담 서브에이전트(Sonnet·Read/Grep/Glob만) — core §5 탐색 위임 (v4.3, deploy 대상 — ~/.claude/agents 는 repo가 정본)
 ├── hooks/                     # 강제 계층 (배포: bash hooks/deploy.sh) — 활성 훅(core §6) = git-guard · codex-scan · gate-guard · session-mode-guard · reinject-mode · task-mode-guard · detect-layer · capture-decision · reread-track 아홉(등록은 `~/.claude/settings.json` — 배포 제외, 아래 "설치" 절). 나머지는 라이브러리(state-lib) · CLI(set-state) · 배포(deploy.sh) · 테스트(tests/)
