@@ -1,0 +1,805 @@
+# review-page.sh — 함께 읽는 리뷰 페이지 생성 도구 `tools/review-page/build_review_page.py` 시험 (task 02)
+# 계약 정본: docs/plans/2026-12-19/review-with-user/requirement-spec.md V1~V7 · 5절(도구)
+#            + design.md 5.2(부르는 법 · 종료 코드) · 5.3(입력 꼴) · 5.4(검사) · 8.2(rp_01~rp_14)
+#            + log.md 진행 중 결정 2026-12-19 11:25 두 줄(task 도중 base 브랜치 합침 = 실패 /
+#              작업 폴더 `review/` 아래 페이지 커밋은 기록 커밋이 아니다).
+# 설계: blind 테스트 워커(구현 미열람). 기대값(종료 코드 · 줄 수 · 낱말)은 손으로 적고, 고정 자료가 맞는지는
+#   시험이 git 에서 따로 얻어 확인한다(rp_numstat). 입력 도우미 rp_file 은 덩어리를 "파일 전체 한 덩어리"로 만들 뿐
+#   diff 를 읽거나 줄 수 · 빠짐없음을 계산하지 않는다(도구의 답을 미리 내는 그린 위장 방지).
+# 문구: stderr · stdout 문구는 낱말이 달라질 수 있어 핵심 낱말만 잡는다 — 아래 RP_W_* 가 그 전부.
+# 관례: sandbox_init 은 러너가 각 테스트 앞에서 부른다($REPO = main 에 init 커밋 하나). 테스트 이름은 러너의
+#   수집 정규식(`test_[a-z0-9_]+`)에 맞춘 영문 규칙 문장, 사례 id(rp_NN)는 이름 앞머리.
+
+# ── 잡는 낱말 (구현 워커에게 넘기는 목록) ───────────────────────────────────
+RP_W_FAIL='실패:'               # 검사 실패(exit 1)의 stderr 첫 줄 머리 — 예상 밖 예외도 같다(design 5.4 끝, rp_06)
+RP_W_LOST='안 실린'             # 덩어리에 들지 않은 줄(rp_02 · rp_04) — 그 줄의 글도 함께 본다
+RP_W_MISSING_COMMIT='빠진'      # commits 에서 커밋이 빠짐(rp_03)
+RP_W_MERGE_SELF='스스로'        # 합침 커밋이 스스로 만든 줄(rp_07 ②)
+RP_W_OUT_OF_RANGE='범위 밖'     # 합침이 범위 밖에서 읽지 않은 커밋을 끌어옴(rp_07 ③ ⑤) — 그 커밋 SHA(앞 7자)도 본다
+RP_W_EMPTY_RANGE='읽을 커밋'    # 빈 범위(rp_12)
+RP_W_NOT_UTF8='UTF-8'           # UTF-8 이 아닌 내용(rp_09 ⑦)
+RP_W_CHECK_ONLY='확인용'        # ONLY 출력 끝(rp_14)
+RP_W_RECORDS='기록 커밋'        # 목차 · stdout 의 기록 커밋(rp_13)
+RP_W_NO_CODE='읽을 코드'        # 모두 기록 커밋인 범위의 목차 문구(rp_13 ⑥)
+RP_W_EMPTY_FILE='빈 파일'       # 빈 파일 추가(rp_09 ④)
+RP_W_RENAME_ONLY='이름만'       # 내용 같은 이름 바꿈(rp_05)
+RP_W_BINARY='바이너리'          # 바이너리 파일(rp_06)
+# stdout 줄 수: 한 줄에 `추가 A/A` … `삭제 D/D`(A · D = 읽은 커밋들의 numstat 합, 바이너리 · 합침 · 기록 커밋 뺌).
+
+# ── 준비 · 실행 ─────────────────────────────────────────────────────────────
+rp_setup() {
+  command -v python3 >/dev/null 2>&1 || skip_test no-python3
+  RP_TOOL="$HOOKS_DIR/../tools/review-page/build_review_page.py"
+  [ -f "$RP_TOOL" ] || fail tool-missing
+  RP_REPO=$REPO
+  RP_BASE=$(rp_git rev-parse HEAD)
+  rp_out out
+}
+rp_git() { git -C "$RP_REPO" -c user.email=t@test -c user.name=t -c core.autocrlf=false "$@"; }
+rp_put() { # <저장소 안 경로> <글 — 바이트 그대로>
+  mkdir -p "$(dirname "$RP_REPO/$1")"
+  printf '%s' "$2" > "$RP_REPO/$1"
+}
+rp_commit() { # <메시지> → 새 커밋 SHA(전체)
+  rp_git add -A >/dev/null 2>&1
+  rp_git commit -qm "$1" >/dev/null 2>&1
+  rp_git rev-parse HEAD
+}
+rp_rebase_here() { RP_BASE=$(rp_git rev-parse HEAD); }   # 범위 앞 준비 커밋을 쌓은 뒤 base 를 옮긴다
+rp_out() { # <이름> → RP_OUT = sandbox 안 새 페이지 폴더(data/ 만 있음 — 저장소 밖)
+  RP_OUT="$SANDBOX/$1"
+  mkdir -p "$RP_OUT/data"
+}
+rp_run() { # [VAR=값 ...] → HOOK_EXIT · HOOK_STDOUT · HOOK_STDERR (lib.sh assert_* 를 그대로 쓴다)
+  set +e
+  HOOK_STDOUT=$(env "$@" HOME="$HOME_DIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    XDG_CONFIG_HOME="$XDG_DIR" python3 "$RP_TOOL" "$RP_REPO" "$RP_OUT" 2>"$SANDBOX/rp.err")
+  HOOK_EXIT=$?
+  set -e
+  HOOK_STDERR=$(cat "$SANDBOX/rp.err")
+}
+rp_numstat() { # <부모> <커밋> → "추가 삭제" — 고정 자료 확인용(도구와 따로 git 에서). 바이너리 '-' 는 뺀다.
+  rp_git diff --no-ext-diff --no-textconv --numstat -M "$1" "$2" \
+    | awk -F'\t' '$1 != "-" { a += $1; d += $2 } END { printf "%d %d", a, d }'
+}
+rp_fixture_numstat() { # <부모> <커밋> <"추가 삭제"> <assert-id> — 손으로 적은 기대값이 git 과 맞는지
+  local got; got=$(rp_numstat "$1" "$2")
+  [ "$got" = "$3" ] || { echo "  [dbg] numstat=$got want=$3"; fail "$4"; }
+}
+rp_short() { printf '%s' "$1" | cut -c1-7; }
+
+# ── 입력 데이터 (design 5.3 꼴) ─────────────────────────────────────────────
+rp_count() { # <rev:path> → 줄 수(\n 으로만 가름 · 끝 줄바꿈 없는 마지막 줄도 셈 · 빈 파일 0)
+  rp_git cat-file blob "$1" > "$SANDBOX/blob.tmp" || return 1
+  LC_ALL=C awk 'END { print NR }' "$SANDBOX/blob.tmp"
+}
+rp_whole_chunk() { # <lines|old_lines> <줄 수> <rev:path> → 덩어리 목록 JSON(파일 전체 한 덩어리, 0 줄이면 [])
+  local key=$1 n=$2 first
+  if [ "$n" = "0" ]; then printf '[]'; return 0; fi
+  first=$(rp_git cat-file blob "$3" | head -n 1 | tr -d '\r' | awk '{ print $1 }') || return 1
+  jq -cn --arg k "$key" --argjson n "$n" --arg s "$first" \
+    '[{($k): [1, $n], starts: $s, title: "파일 전체", what: ["시험 덩어리"], why: ["시험"]}]'
+}
+rp_file() { # <꼴> <커밋> <경로> [옛 경로] → c<N>.json 의 파일 항목 한 줄
+  # 꼴(시험이 손으로 고른다 — 도구처럼 git 에서 상태를 읽지 않는다):
+  #   A 추가 · M 수정 · R 이름 바꿈(내용 바뀜) · D 삭제 — 파일 전체 한 덩어리
+  #   R100 내용 같은 이름 바꿈 · BIN-A 바이너리 추가 · EMPTY-A 빈 파일 추가 — 덩어리 없음([])
+  local kind=$1 sha=$2 path=$3 old=${4:-} n chunks head
+  head=$(jq -cn --arg p "$path" '{path: $p, role: ["시험 파일"], imports_note: "import 없음"}') || return 1
+  case $kind in
+    A|M|R) n=$(rp_count "$sha:$path") || return 1
+           chunks=$(rp_whole_chunk lines "$n" "$sha:$path") || return 1 ;;
+    D)     n=$(rp_count "$sha^1:$path") || return 1
+           chunks=$(rp_whole_chunk old_lines "$n" "$sha^1:$path") || return 1 ;;
+    R100|BIN-A|EMPTY-A) chunks='[]' ;;
+    *) echo "rp_file: 모르는 꼴 $kind" >&2; return 1 ;;
+  esac
+  case $kind in
+    A|EMPTY-A) jq -c --argjson c "$chunks" '. + {why_new: ["시험으로 더함"], chunks: $c}' <<<"$head" ;;
+    BIN-A)     jq -c --argjson c "$chunks" '. + {why_new: ["시험으로 더함"], binary_note: ["시험 바이너리"], chunks: $c}' <<<"$head" ;;
+    M)         jq -c --argjson c "$chunks" '. + {why_change: ["시험으로 고침"], chunks: $c}' <<<"$head" ;;
+    R|R100)    jq -c --argjson c "$chunks" --arg o "$old" '. + {old_path: $o, why_change: ["시험으로 옮김"], chunks: $c}' <<<"$head" ;;
+    D)         jq -c --argjson c "$chunks" '. + {why_delete: ["시험으로 지움 — 지워도 된다"], chunks: $c}' <<<"$head" ;;
+  esac
+}
+rp_cjson() { # <N> <커밋> <파일 항목 JSON...> → $RP_OUT/data/c<N>.json
+  local n=$1 sha=$2 files; shift 2
+  files=$(printf '%s\n' "$@" | jq -cs '.')
+  jq -n --arg sha "$sha" --argjson files "$files" \
+    '{sha: $sha, gist: "시험 커밋", problem: ["시험 문제"], fix: ["시험 고침"],
+      rules: [{rule: "시험 규칙", tests: "이 시험"}], files: $files}' > "$RP_OUT/data/c$n.json"
+}
+rp_review() { # <base> <head> <"commits SHA ..."> [merges JSON] [<"records_only SHA ...">] → $RP_OUT/data/review.json
+  local m=${4:-}
+  [ -n "$m" ] || m='{}'
+  jq -n --arg b "$1" --arg h "$2" --arg cs "$3" --argjson m "$m" --arg rs "${5:-}" \
+    '{target: {kind: "range", label: "T01", title: "시험 범위"}, base: $b, head: $h,
+      commits: ($cs | split(" ") | map(select(length > 0))), merges: $m,
+      records_only: ($rs | split(" ") | map(select(length > 0))),
+      summary: ["시험 요약"], reading: ["시험 읽는 순서"]}' > "$RP_OUT/data/review.json"
+}
+rp_merges() { # <합침 SHA...> → {"<sha>": "한 줄 설명", ...}
+  printf '%s\n' "$@" | jq -Rcs 'split("\n") | map(select(length > 0)) | map({(.): "base 브랜치를 합침"}) | add // {}'
+}
+rp_jq_edit() { # <파일> <jq 필터>
+  jq "$2" "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
+# ── assert ───────────────────────────────────────────────────────────────────
+rp_assert_no_table() { # <assert-id 앞머리> — 만든 HTML 어디에도 <table 이 없다(V6)
+  local hits
+  hits=$(find "$RP_OUT" -maxdepth 1 -name '*.html' -exec grep -il '<table' {} + 2>/dev/null || true)
+  [ -z "$hits" ] || { echo "  [dbg] <table in: $hits"; fail "$1-no-table"; }
+}
+rp_assert_ok() { # <assert-id 앞머리> <추가 합> <삭제 합>
+  assert_exit 0 "$1-exit0"
+  assert_stdout_match "추가 $2/$2([^0-9].*)?삭제 $3/$3([^0-9]|\$)" "$1-stdout-counts"
+  rp_assert_no_table "$1"
+}
+rp_assert_fail() { # <assert-id 앞머리> — exit 1 · stderr 첫 줄이 `실패:` · traceback 아님
+  assert_exit 1 "$1-exit1"
+  printf '%s\n' "$HOOK_STDERR" | head -n 1 | grep -q "^$RP_W_FAIL" \
+    || { echo "  [dbg] stderr=$(printf '%s' "$HOOK_STDERR" | head -c 240)"; fail "$1-fail-prefix"; }
+  assert_stderr_no_match 'Traceback' "$1-no-traceback"
+}
+rp_assert_no_pages() { # <assert-id> — 페이지 폴더에 data/ 말고 아무것도 없다(임시 파일 포함)
+  local extra
+  extra=$(find "$RP_OUT" -mindepth 1 -maxdepth 1 ! -name data)
+  [ -z "$extra" ] || { echo "  [dbg] 남은 것: $extra"; fail "$1"; }
+}
+rp_assert_files() { # <assert-id> <파일 이름...> — 페이지 폴더에 있고 비어 있지 않다
+  local id=$1 f; shift
+  for f in "$@"; do [ -s "$RP_OUT/$f" ] || { echo "  [dbg] 없음: $f"; fail "$id"; }; done
+}
+rp_assert_absent() { # <assert-id> <파일 이름...>
+  local id=$1 f; shift
+  for f in "$@"; do [ ! -e "$RP_OUT/$f" ] || { echo "  [dbg] 있으면 안 됨: $f"; fail "$id"; }; done
+}
+rp_snapshot() { # → 페이지 폴더의 data/ 밖 파일 이름 · 바이트(cksum)
+  (cd "$RP_OUT" && find . -path ./data -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do cksum "$f"; done)
+}
+
+# ── rp_00 · 사용법 ───────────────────────────────────────────────────────────
+test_rp_00_wrong_arguments_exit_2_and_write_nothing() { # design 5.2 — 종료 2 = 사용법
+  rp_setup
+  set +e
+  python3 "$RP_TOOL" >/dev/null 2>&1; local rc0=$?
+  python3 "$RP_TOOL" "$RP_REPO" >/dev/null 2>&1; local rc1=$?
+  set -e
+  [ "$rc0" = "2" ] || { echo "  [dbg] rc=$rc0"; fail rp00-no-args-exit2; }
+  [ "$rc1" = "2" ] || { echo "  [dbg] rc=$rc1"; fail rp00-one-arg-exit2; }
+  rp_assert_no_pages rp00-no-pages
+}
+
+# ── rp_01 · 덮으면 통과 ─────────────────────────────────────────────────────
+test_rp_01_fully_covered_add_and_modify_commits_write_pages_with_counts() { # V1 · design 5.2 출력
+  rp_setup
+  rp_put a.txt $'alpha-1\nalpha-2\nalpha-3\nalpha-4\n'
+  local c1; c1=$(rp_commit add-a)
+  rp_put a.txt $'alpha-1\nalpha-2-changed\nalpha-3\nalpha-4\nalpha-5\n'
+  rp_put b.txt $'beta-1\nbeta-2\nbeta-3\n'
+  local c2; c2=$(rp_commit change-a-add-b)
+  rp_fixture_numstat "$RP_BASE" "$c1" "4 0" rp01-fixture-c1   # 합은 커밋마다 더한 것(4+5 · 0+1)
+  rp_fixture_numstat "$c1" "$c2" "5 1" rp01-fixture-c2
+  rp_review "$RP_BASE" "$c2" "$c1 $c2"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" a.txt)"
+  rp_cjson 2 "$c2" "$(rp_file M "$c2" a.txt)" "$(rp_file A "$c2" b.txt)"
+  rp_run
+  rp_assert_ok rp01 9 1
+  rp_assert_files rp01-files index.html c1.html c2.html style.css
+  assert_file_contains "$RP_OUT/c2.html" 'alpha-2-changed' rp01-new-line-on-page
+  assert_file_contains "$RP_OUT/c2.html" 'beta-3' rp01-added-file-on-page
+}
+
+# ── rp_02 · 빠진 줄이면 하나도 쓰지 않는다 ──────────────────────────────────
+test_rp_02_missing_line_fails_and_leaves_pages_untouched() { # V1 · design 5.2 "실패면 하나도 쓰지 않는다"
+  rp_setup
+  rp_put a.txt $'keep-1\nkeep-2\nkeep-3\nkeep-4\nlostline-five\nkeep-6\n'
+  local c1; c1=$(rp_commit add-a)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" a.txt)"
+  rp_run
+  rp_assert_ok rp02-good 6 0
+  local before; before=$(rp_snapshot)
+  [ -n "$before" ] || fail rp02-snapshot-empty
+  # 덩어리를 1~3 줄로 줄인다 — 4~6 줄(lostline-five 포함)이 안 실린다
+  rp_jq_edit "$RP_OUT/data/c1.json" '.files[0].chunks[0].lines = [1, 3]'
+  rp_run
+  rp_assert_fail rp02
+  assert_stderr_match "$RP_W_LOST" rp02-stderr-lost-word
+  assert_stderr_match 'lostline-five' rp02-stderr-line-text
+  [ "$(rp_snapshot)" = "$before" ] || { echo "  [dbg] after=$(rp_snapshot | tr '\n' '~')"; fail rp02-old-pages-same-bytes; }
+  # 새 폴더에서는 아무것도 생기지 않는다
+  local bad="$RP_OUT/data"
+  rp_out out2
+  cp "$bad"/*.json "$RP_OUT/data/"
+  rp_run
+  rp_assert_fail rp02-fresh
+  rp_assert_no_pages rp02-fresh-no-pages
+}
+
+# ── rp_03 · 범위의 커밋 대조 ────────────────────────────────────────────────
+test_rp_03_commit_list_missing_or_reordered_fails() { # design 5.4-1 첫 부모 사슬과 차례까지 같다
+  rp_setup
+  rp_put a.txt $'one-1\n'
+  local c1; c1=$(rp_commit c1)
+  rp_put b.txt $'two-1\n'
+  local c2; c2=$(rp_commit c2)
+  # ① c1 을 뺌 — 남은 c2 를 c1.json 으로(데이터는 맞게)
+  rp_review "$RP_BASE" "$c2" "$c2"
+  rp_cjson 1 "$c2" "$(rp_file A "$c2" b.txt)"
+  rp_run
+  rp_assert_fail rp03-missing
+  assert_stderr_match "$RP_W_MISSING_COMMIT" rp03-missing-word
+  rp_assert_no_pages rp03-missing-no-pages
+  # ② 차례를 바꿈
+  rp_out out2
+  rp_review "$RP_BASE" "$c2" "$c2 $c1"
+  rp_cjson 1 "$c2" "$(rp_file A "$c2" b.txt)"
+  rp_cjson 2 "$c1" "$(rp_file A "$c1" a.txt)"
+  rp_run
+  rp_assert_fail rp03-reordered
+  rp_assert_no_pages rp03-reordered-no-pages
+}
+
+# ── rp_04 · 삭제 ─────────────────────────────────────────────────────────────
+test_rp_04_deleted_file_needs_old_lines_covering_every_removed_line() { # V7 · design 5.3 삭제(D)
+  rp_setup
+  rp_put d.txt $'gone-1\ngone-2\ngone-3\ngone-4\ngone-5\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_git rm -q d.txt
+  local c1; c1=$(rp_commit delete-d)
+  rp_fixture_numstat "$RP_BASE" "$c1" "0 5" rp04-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file D "$c1" d.txt)"
+  rp_run
+  rp_assert_ok rp04 0 5
+  assert_file_contains "$RP_OUT/c1.html" 'gone-5' rp04-removed-line-on-page
+  rp_out out2
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file D "$c1" d.txt)"
+  rp_jq_edit "$RP_OUT/data/c1.json" '.files[0].chunks[0].old_lines = [1, 4]'
+  rp_run
+  rp_assert_fail rp04-short
+  assert_stderr_match "$RP_W_LOST" rp04-short-lost-word
+  assert_stderr_match 'gone-5' rp04-short-line-text
+  rp_assert_no_pages rp04-short-no-pages
+}
+
+# ── rp_05 · 이름 바꿈 ───────────────────────────────────────────────────────
+test_rp_05_rename_shows_both_paths_and_checks_old_path() { # V7 · design 5.3 이름 바꿈(R) · R100
+  rp_setup
+  rp_put before-name.txt $'r-1\nr-2\nr-3\nr-4\nr-5\nr-6\nr-7\nr-8\nr-9\nr-10\n'
+  rp_put same-a.txt $'s-1\ns-2\ns-3\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_git mv before-name.txt after-name.txt
+  rp_put after-name.txt $'r-1\nr-2\nr-3\nr-4\nr-5\nr-6\nr-7\nr-8\nr-9\nr-10-new\n'
+  local c1; c1=$(rp_commit rename-with-change)
+  rp_fixture_numstat "$RP_BASE" "$c1" "1 1" rp05-fixture
+  rp_git diff --name-status -M "$RP_BASE" "$c1" | grep -q '^R' || fail rp05-fixture-not-rename
+  # ① 맞게 적음
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file R "$c1" after-name.txt before-name.txt)"
+  rp_run
+  rp_assert_ok rp05 1 1
+  assert_file_contains "$RP_OUT/c1.html" 'before-name.txt' rp05-old-path-on-page
+  assert_file_contains "$RP_OUT/c1.html" 'after-name.txt' rp05-new-path-on-page
+  # ② old_path 가 틀림
+  rp_out out2
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file R "$c1" after-name.txt wrong-name.txt)"
+  rp_run
+  rp_assert_fail rp05-wrong-old
+  rp_assert_no_pages rp05-wrong-old-no-pages
+  # ③ 내용 같은 이름 바꿈 — 덩어리 없이 통과
+  rp_rebase_here
+  rp_git mv same-a.txt same-b.txt
+  local c2; c2=$(rp_commit rename-only)
+  rp_fixture_numstat "$RP_BASE" "$c2" "0 0" rp05-r100-fixture
+  rp_out out3
+  rp_review "$RP_BASE" "$c2" "$c2"
+  rp_cjson 1 "$c2" "$(rp_file R100 "$c2" same-b.txt same-a.txt)"
+  rp_run
+  rp_assert_ok rp05-r100 0 0
+  assert_file_contains "$RP_OUT/c1.html" 'same-a.txt' rp05-r100-old-path
+  assert_file_contains "$RP_OUT/c1.html" 'same-b.txt' rp05-r100-new-path
+  assert_file_contains "$RP_OUT/c1.html" "$RP_W_RENAME_ONLY" rp05-r100-rename-only-word
+}
+
+# ── rp_06 · 바이너리 ────────────────────────────────────────────────────────
+test_rp_06_binary_file_needs_binary_note_and_is_not_counted_as_lines() { # design 5.3 바이너리
+  rp_setup
+  printf '\000\001\002bin\000\377' > "$RP_REPO/bin.dat"
+  rp_put t.txt $'text-1\ntext-2\n'
+  local c1; c1=$(rp_commit add-binary)
+  rp_git diff --numstat "$RP_BASE" "$c1" | grep -q '^-	-	bin.dat' || fail rp06-fixture-not-binary
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file BIN-A "$c1" bin.dat)" "$(rp_file A "$c1" t.txt)"
+  rp_run
+  rp_assert_ok rp06 2 0
+  assert_file_contains "$RP_OUT/c1.html" 'bin.dat' rp06-binary-path-on-page
+  assert_file_contains "$RP_OUT/c1.html" "$RP_W_BINARY" rp06-binary-word
+  rp_out out2
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file BIN-A "$c1" bin.dat)" "$(rp_file A "$c1" t.txt)"
+  rp_jq_edit "$RP_OUT/data/c1.json" '(.files[] | select(.path == "bin.dat")) |= del(.binary_note)'
+  rp_run
+  rp_assert_fail rp06-no-note
+  rp_assert_no_pages rp06-no-note-no-pages
+}
+
+# ── rp_07 · 합침 (D-05) ─────────────────────────────────────────────────────
+test_rp_07a_clean_base_merge_in_pr_range_passes_only_when_listed() { # ① base = merge-base
+  rp_setup
+  rp_git checkout -q -b feat
+  rp_put a.txt $'feat-a-1\nfeat-a-2\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q main
+  rp_put m.txt $'main-1\n'
+  local m1; m1=$(rp_commit m1)
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-edit main >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_put a.txt $'feat-a-1\nfeat-a-2\nfeat-a-3\n'
+  local f2; f2=$(rp_commit f2)
+  local base; base=$(rp_git merge-base main feat)
+  [ "$base" = "$m1" ] || fail rp07a-fixture-base
+  rp_review "$base" "$f2" "$f1 $x $f2" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_cjson 2 "$f2" "$(rp_file M "$f2" a.txt)"
+  rp_run
+  rp_assert_ok rp07a 3 0
+  rp_assert_files rp07a-files index.html c1.html c2.html
+  rp_assert_absent rp07a-no-merge-page c3.html
+  # merges 에서 빠뜨림 → 실패
+  rp_out out2
+  rp_review "$base" "$f2" "$f1 $x $f2" '{}'
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_cjson 2 "$f2" "$(rp_file M "$f2" a.txt)"
+  rp_run
+  rp_assert_fail rp07a-unlisted
+  rp_assert_no_pages rp07a-unlisted-no-pages
+}
+
+test_rp_07b_merge_that_writes_its_own_lines_fails() { # ② diff-tree --cc 출력이 있으면 실패
+  rp_setup
+  rp_git checkout -q -b feat
+  rp_put a.txt $'feat-a-1\nfeat-a-2\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q main
+  rp_put m.txt $'main-1\n'
+  rp_commit m1 >/dev/null
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-commit main >/dev/null 2>&1 || true
+  rp_put a.txt $'feat-a-1\nfeat-a-2\nevil-merge-line\n'
+  rp_git add a.txt
+  rp_git commit -qm evil-merge >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_git rev-parse -q --verify "$x^2" >/dev/null || fail rp07b-fixture-not-merge
+  [ "$(rp_git diff-tree --cc -p "$x" | wc -l | tr -d ' ')" -gt 1 ] || fail rp07b-fixture-cc-empty
+  local base; base=$(rp_git merge-base main feat)
+  rp_review "$base" "$x" "$f1 $x" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_run
+  rp_assert_fail rp07b
+  assert_stderr_match "$RP_W_MERGE_SELF" rp07b-self-word
+  rp_assert_no_pages rp07b-no-pages
+}
+
+test_rp_07c_merging_a_non_base_branch_pulls_unread_commits_and_fails() { # ③ 첫 부모 사슬을 맞게 적어도 실패
+  rp_setup
+  rp_git checkout -q -b other
+  rp_put o1.txt $'other-1\n'
+  local o1; o1=$(rp_commit o1)
+  rp_put o2.txt $'other-2\n'
+  local o2; o2=$(rp_commit o2)
+  rp_git checkout -q main
+  rp_git checkout -q -b feat
+  rp_put a.txt $'feat-a-1\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git merge -q --no-ff --no-edit other >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_put a.txt $'feat-a-1\nfeat-a-2\n'
+  local f2; f2=$(rp_commit f2)
+  local base; base=$(rp_git merge-base main feat)
+  [ "$base" = "$RP_BASE" ] || fail rp07c-fixture-base
+  rp_review "$base" "$f2" "$f1 $x $f2" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_cjson 2 "$f2" "$(rp_file M "$f2" a.txt)"
+  rp_run
+  rp_assert_fail rp07c
+  assert_stderr_match "$RP_W_OUT_OF_RANGE" rp07c-out-of-range-word
+  assert_stderr_match "$(rp_short "$o1")" rp07c-names-o1
+  assert_stderr_match "$(rp_short "$o2")" rp07c-names-o2
+  rp_assert_no_pages rp07c-no-pages
+}
+
+test_rp_07d_pr_merging_base_branch_twice_passes() { # ④
+  rp_setup
+  rp_git checkout -q -b feat
+  rp_put a.txt $'feat-a-1\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q main
+  rp_put m1.txt $'main-1\n'
+  rp_commit m1 >/dev/null
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-edit main >/dev/null 2>&1
+  local x1; x1=$(rp_git rev-parse HEAD)
+  rp_put a.txt $'feat-a-1\nfeat-a-2\n'
+  local f2; f2=$(rp_commit f2)
+  rp_git checkout -q main
+  rp_put m2.txt $'main-2\n'
+  local m2; m2=$(rp_commit m2)
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-edit main >/dev/null 2>&1
+  local x2; x2=$(rp_git rev-parse HEAD)
+  rp_put a.txt $'feat-a-1\nfeat-a-2\nfeat-a-3\n'
+  local f3; f3=$(rp_commit f3)
+  local base; base=$(rp_git merge-base main feat)
+  [ "$base" = "$m2" ] || fail rp07d-fixture-base
+  rp_review "$base" "$f3" "$f1 $x1 $f2 $x2 $f3" "$(rp_merges "$x1" "$x2")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_cjson 2 "$f2" "$(rp_file M "$f2" a.txt)"
+  rp_cjson 3 "$f3" "$(rp_file M "$f3" a.txt)"
+  rp_run
+  rp_assert_ok rp07d 3 0
+  rp_assert_files rp07d-files index.html c1.html c2.html c3.html
+}
+
+test_rp_07e_task_range_with_base_branch_merged_midway_fails() { # ⑤ 진행 중 결정 11:25 — 실패로 둔다
+  rp_setup
+  rp_git checkout -q -b feat
+  rp_put t0.txt $'task-start\n'
+  local t0; t0=$(rp_commit task-start)
+  rp_put a.txt $'feat-a-1\n'
+  local f1; f1=$(rp_commit f1)
+  rp_git checkout -q main
+  rp_put m1.txt $'main-1\n'
+  local m1; m1=$(rp_commit m1)
+  rp_put m2.txt $'main-2\n'
+  local m2; m2=$(rp_commit m2)
+  rp_git checkout -q feat
+  rp_git merge -q --no-ff --no-edit main >/dev/null 2>&1
+  local x; x=$(rp_git rev-parse HEAD)
+  rp_put a.txt $'feat-a-1\nfeat-a-2\n'
+  local f2; f2=$(rp_commit f2)
+  rp_review "$t0" "$f2" "$f1 $x $f2" "$(rp_merges "$x")"
+  rp_cjson 1 "$f1" "$(rp_file A "$f1" a.txt)"
+  rp_cjson 2 "$f2" "$(rp_file M "$f2" a.txt)"
+  rp_run
+  rp_assert_fail rp07e
+  assert_stderr_match "$RP_W_OUT_OF_RANGE" rp07e-out-of-range-word
+  assert_stderr_match "$(rp_short "$m1")" rp07e-names-m1
+  assert_stderr_match "$(rp_short "$m2")" rp07e-names-m2
+  rp_assert_no_pages rp07e-no-pages
+}
+
+# ── rp_08 · 합침 없는 범위 ──────────────────────────────────────────────────
+test_rp_08_range_without_merges_and_empty_merges_object_passes() { # V7 — 앞선 도구의 KeyError 구멍
+  rp_setup
+  rp_put only.txt $'solo-1\nsolo-2\n'
+  local c1; c1=$(rp_commit solo)
+  rp_review "$RP_BASE" "$c1" "$c1" '{}'
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" only.txt)"
+  rp_run
+  rp_assert_ok rp08 2 0
+  rp_assert_files rp08-files index.html c1.html style.css
+}
+
+# ── rp_09 · 코드가 git 원문 그대로 (D-10) ──────────────────────────────────
+test_rp_09a_special_characters_are_escaped_on_the_page() { # ① V5 · V6
+  rp_setup
+  rp_put esc.txt $'esc-head\nif (a < b && c > d) { s = "q"; t = \'r\'; }\n'
+  local c1; c1=$(rp_commit esc)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" esc.txt)"
+  rp_run
+  rp_assert_ok rp09a 2 0
+  assert_file_contains "$RP_OUT/c1.html" 'a &lt; b &amp;&amp; c &gt; d' rp09a-escaped-lt-amp-gt
+  assert_file_not_contains "$RP_OUT/c1.html" 'a < b && c > d' rp09a-no-raw-markup
+  # 따옴표: 글 내용 안이라 날것도 안전 — 엔티티 꼴 또는 날것 어느 쪽이든 받는다(해석)
+  grep -qE 's = (&quot;|&#34;|&#x22;|")q(&quot;|&#34;|&#x22;|")' "$RP_OUT/c1.html" || fail rp09a-double-quote
+  grep -qE "t = (&#x27;|&#39;|&apos;|')r(&#x27;|&#39;|&apos;|')" "$RP_OUT/c1.html" || fail rp09a-single-quote
+}
+
+test_rp_09b_crlf_file_modification_passes_with_numstat_counts() { # ②
+  rp_setup
+  rp_put crlf.txt $'c-1\r\nc-2\r\nc-3\r\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put crlf.txt $'c-1\r\nc-2-new\r\nc-3\r\n'
+  local c1; c1=$(rp_commit crlf)
+  rp_fixture_numstat "$RP_BASE" "$c1" "1 1" rp09b-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" crlf.txt)"
+  rp_run
+  rp_assert_ok rp09b 1 1
+  assert_file_contains "$RP_OUT/c1.html" 'c-2-new' rp09b-new-line-on-page
+}
+
+test_rp_09c_carriage_return_inside_a_line_stays_one_line() { # ③ 줄은 \n 으로만 가른다
+  rp_setup
+  rp_put mid.txt $'mid-head\nalpha midcrL\rmidcrR beta\nmid-tail\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put mid.txt $'mid-head\nalpha midcrL\rmidcrR gamma\nmid-tail\n'
+  local c1; c1=$(rp_commit midcr)
+  rp_fixture_numstat "$RP_BASE" "$c1" "1 1" rp09c-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" mid.txt)"
+  rp_run
+  rp_assert_ok rp09c 1 1
+  # 해석: "CR 앞뒤 글자가 같은 줄 요소 안에" = 두 표지 사이에 태그가 둘 이하(CR 을 보이는 표시 요소 하나는 허용)이고
+  #   줄바꿈이 없다. 줄이 둘로 갈라지면 줄 요소를 닫고 새 줄 요소(줄 번호 · 표시)를 여느라 태그가 그보다 많다.
+  grep -qE 'midcrL[^<]*(<[^>]*>[^<]*){0,2}midcrR gamma' "$RP_OUT/c1.html" || fail rp09c-new-line-one-element
+  grep -qE 'midcrL[^<]*(<[^>]*>[^<]*){0,2}midcrR beta' "$RP_OUT/c1.html" || fail rp09c-old-line-one-element
+}
+
+test_rp_09d_empty_file_addition_passes_without_chunks() { # ④
+  rp_setup
+  : > "$RP_REPO/empty.txt"
+  local c1; c1=$(rp_commit empty)
+  rp_fixture_numstat "$RP_BASE" "$c1" "0 0" rp09d-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file EMPTY-A "$c1" empty.txt)"
+  rp_run
+  rp_assert_ok rp09d 0 0
+  assert_file_contains "$RP_OUT/c1.html" 'empty.txt' rp09d-path-on-page
+  assert_file_contains "$RP_OUT/c1.html" "$RP_W_EMPTY_FILE" rp09d-empty-word
+}
+
+test_rp_09e_only_trailing_newline_change_counts_one_and_one() { # ⑤ `\ No newline` 표지는 줄이 아니다
+  rp_setup
+  rp_put nl.txt $'one\ntwo\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put nl.txt $'one\ntwo'
+  local c1; c1=$(rp_commit drop-final-newline)
+  rp_fixture_numstat "$RP_BASE" "$c1" "1 1" rp09e-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" nl.txt)"
+  rp_run
+  rp_assert_ok rp09e 1 1
+  assert_file_not_contains "$RP_OUT/c1.html" 'No newline at end of file' rp09e-marker-not-a-code-line
+}
+
+test_rp_09f_rename_and_delete_in_one_commit_pass() { # ⑥
+  rp_setup
+  rp_put old.txt $'o-1\no-2\no-3\no-4\no-5\no-6\no-7\no-8\no-9\no-10\n'
+  rp_put del.txt $'del-1\ndel-2\ndel-3\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_git mv old.txt new.txt
+  rp_put new.txt $'o-1\no-2\no-3\no-4\no-5\no-6\no-7\no-8\no-9\no-10-x\n'
+  rp_git rm -q del.txt
+  local c1; c1=$(rp_commit rename-and-delete)
+  rp_fixture_numstat "$RP_BASE" "$c1" "1 4" rp09f-fixture
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file R "$c1" new.txt old.txt)" "$(rp_file D "$c1" del.txt)"
+  rp_run
+  rp_assert_ok rp09f 1 4
+  assert_file_contains "$RP_OUT/c1.html" 'del-3' rp09f-deleted-line-on-page
+}
+
+test_rp_09g_non_utf8_content_fails_without_traceback() { # ⑦ 조용히 바꾸지 않는다
+  rp_setup
+  printf 'head-ok\nbad \377\376 byte\nlast\n' > "$RP_REPO/bad.txt"
+  local c1; c1=$(rp_commit non-utf8)
+  rp_git diff --numstat "$RP_BASE" "$c1" | grep -q '^3	0	bad.txt' || fail rp09g-fixture-text
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" bad.txt)"
+  rp_run
+  rp_assert_fail rp09g
+  assert_stderr_match "$RP_W_NOT_UTF8" rp09g-utf8-word
+  rp_assert_no_pages rp09g-no-pages
+}
+
+test_rp_09h_textconv_and_external_diff_settings_do_not_change_result() { # ⑧ --no-ext-diff --no-textconv
+  rp_setup
+  rp_put .gitattributes $'*.txt diff=upper\n'
+  rp_put tc.txt $'apple\nbanana\ncherry\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put tc.txt $'apple\nblueberry\ncherry\n'
+  local c1; c1=$(rp_commit tc)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" tc.txt)"
+  rp_run
+  rp_assert_ok rp09h-plain 1 1
+  local plain_out=$HOOK_STDOUT data1="$RP_OUT/data"
+  # 저장소 설정에 textconv(a → Z)와 외부 diff(엉뚱한 글을 내는 스크립트)를 건다
+  printf '#!/bin/sh\necho EXTERNAL-DIFF-OUTPUT\n' > "$SANDBOX/ext.sh"
+  chmod +x "$SANDBOX/ext.sh"
+  rp_git config diff.upper.textconv 'sed s/a/Z/g'
+  rp_git config diff.external "$SANDBOX/ext.sh"
+  rp_git diff "$RP_BASE" "$c1" | grep -q EXTERNAL-DIFF-OUTPUT || fail rp09h-fixture-ext-diff-active
+  rp_out out2
+  cp "$data1"/*.json "$RP_OUT/data/"
+  rp_run
+  rp_assert_ok rp09h-configured 1 1
+  [ "$HOOK_STDOUT" = "$plain_out" ] || { echo "  [dbg] plain=$plain_out"; echo "  [dbg] conf=$HOOK_STDOUT"; fail rp09h-same-stdout; }
+  assert_file_contains "$RP_OUT/c1.html" 'blueberry' rp09h-original-new-line
+  assert_file_contains "$RP_OUT/c1.html" 'apple' rp09h-original-context
+  assert_file_not_contains "$RP_OUT/c1.html" 'Zpple' rp09h-no-textconv-text
+  assert_file_not_contains "$RP_OUT/c1.html" 'EXTERNAL-DIFF-OUTPUT' rp09h-no-external-diff-text
+}
+
+# ── rp_10 · 표 없음 ──────────────────────────────────────────────────────────
+test_rp_10_generated_html_has_no_table() { # V6 — 여러 꼴을 섞은 범위에서 만든 HTML 전부
+  rp_setup
+  rp_put keep.txt $'k-1\nk-2\nk-3\nk-4\nk-5\nk-6\nk-7\nk-8\n'
+  rp_put gone.txt $'g-1\ng-2\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put keep.txt $'k-1\nk-2-new\nk-3\nk-4\nk-5\nk-6\nk-7\nk-8\n'
+  rp_put new.txt $'n-1\nn-2\n'
+  rp_git rm -q gone.txt
+  printf '\000table-bin\000' > "$RP_REPO/b.dat"
+  local c1; c1=$(rp_commit mixed)
+  rp_git mv keep.txt moved.txt
+  rp_put moved.txt $'k-1\nk-2-new\nk-3\nk-4\nk-5\nk-6\nk-7\nk-8-new\n'
+  local c2; c2=$(rp_commit rename)
+  rp_fixture_numstat "$RP_BASE" "$c1" "3 3" rp10-fixture-c1
+  rp_fixture_numstat "$c1" "$c2" "1 1" rp10-fixture-c2
+  rp_review "$RP_BASE" "$c2" "$c1 $c2"
+  rp_cjson 1 "$c1" "$(rp_file M "$c1" keep.txt)" "$(rp_file A "$c1" new.txt)" \
+    "$(rp_file D "$c1" gone.txt)" "$(rp_file BIN-A "$c1" b.dat)"
+  rp_cjson 2 "$c2" "$(rp_file R "$c2" moved.txt keep.txt)"
+  rp_run
+  rp_assert_ok rp10 4 4
+  local n; n=$(find "$RP_OUT" -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')
+  [ "$n" -ge 3 ] || { echo "  [dbg] html=$n"; fail rp10-html-files-exist; }   # 빈 검사로 통과하지 않게
+}
+
+# ── rp_11 · 경로에 공백 ─────────────────────────────────────────────────────
+test_rp_11_paths_with_spaces_and_non_ascii_pass() { # V7 · -z 목록
+  rp_setup
+  rp_put 'my dir/a file.txt' $'sp-1\nsp-2\n'
+  rp_put '공백 폴더/한글 이름.txt' $'ko-1\n'
+  local c1; c1=$(rp_commit spaces)
+  rp_put 'my dir/a file.txt' $'sp-1\nsp-2-new\n'
+  local c2; c2=$(rp_commit spaces-mod)
+  rp_review "$RP_BASE" "$c2" "$c1 $c2"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" 'my dir/a file.txt')" "$(rp_file A "$c1" '공백 폴더/한글 이름.txt')"
+  rp_cjson 2 "$c2" "$(rp_file M "$c2" 'my dir/a file.txt')"
+  rp_run
+  rp_assert_ok rp11 4 1
+  assert_file_contains "$RP_OUT/c1.html" 'a file.txt' rp11-space-path-on-page
+  assert_file_contains "$RP_OUT/c1.html" '한글 이름.txt' rp11-non-ascii-path-on-page
+}
+
+# ── rp_12 · 빈 범위 ──────────────────────────────────────────────────────────
+test_rp_12_empty_range_fails() { # design 5.4-1 빈 범위
+  rp_setup
+  rp_review "$RP_BASE" "$RP_BASE" ""
+  rp_run
+  rp_assert_fail rp12
+  assert_stderr_match "$RP_W_EMPTY_RANGE" rp12-empty-range-word
+  rp_assert_no_pages rp12-no-pages
+}
+
+# ── rp_13 · 기록 커밋 (D-06 · 진행 중 결정 11:09 · 11:25) ──────────────────
+RP_WF='docs/plans/2026-12-19/work'
+rp_records_files() { # 기록 파일 다섯(작업 폴더 셋 + NEXT + 측정 로그)을 바꾼다 — <꼬리 글>
+  rp_put "$RP_WF/log.md" "log $1"$'\n'
+  rp_put "$RP_WF/decisions.md" "decisions $1"$'\n'
+  rp_put "$RP_WF/requirement-spec.md" "spec $1"$'\n'
+  rp_put docs/plans/NEXT.md "next $1"$'\n'
+  rp_put docs/measurement-log.md "measure $1"$'\n'
+}
+test_rp_13a_records_only_commit_is_listed_by_files() { # ① 코드 사이의 기록 커밋 — c<N> 차례에서 빠진다
+  rp_setup
+  rp_put code1.txt $'code-1\ncode-2\n'
+  local c1; c1=$(rp_commit code1)
+  rp_records_files one
+  local r; r=$(rp_commit records)
+  rp_put code2.txt $'code-3\n'
+  local c2; c2=$(rp_commit code2)
+  rp_review "$RP_BASE" "$c2" "$c1 $r $c2" '{}' "$r"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" code1.txt)"
+  rp_cjson 2 "$c2" "$(rp_file A "$c2" code2.txt)"
+  rp_run
+  rp_assert_ok rp13a 3 0
+  rp_assert_files rp13a-files index.html c1.html c2.html
+  rp_assert_absent rp13a-no-records-page c3.html
+  assert_file_contains "$RP_OUT/index.html" "$RP_W_RECORDS" rp13a-records-word
+  local p
+  for p in "$RP_WF/log.md" "$RP_WF/decisions.md" "$RP_WF/requirement-spec.md" docs/plans/NEXT.md docs/measurement-log.md; do
+    assert_file_contains "$RP_OUT/index.html" "$p" "rp13a-lists-$(basename "$p")"
+  done
+}
+
+rp_records_case_fails() { # <assert-id> <경로...> — 그 경로들을 바꾼 커밋을 records_only 에 적으면 실패
+  local id=$1 p; shift
+  rp_rebase_here
+  for p in "$@"; do rp_put "$p" "case $id"$'\n'; done
+  local r; r=$(rp_commit "$id")
+  rp_out "out-$id"
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_fail "$id"
+  rp_assert_no_pages "$id-no-pages"
+}
+test_rp_13b_records_only_rejects_paths_outside_the_record_files() { # ② ③ ④ ⑧
+  rp_setup
+  rp_records_case_fails rp13b-design-doc "$RP_WF/log.md" "$RP_WF/design.md"          # ② 같은 작업 폴더의 설계 문서
+  rp_records_case_fails rp13b-outside-plans docs/notes.md                           # ③ docs/plans/ 밖
+  rp_records_case_fails rp13b-nested-docs docs/a/plans/x/y/log.md                   # ④ 루트에 붙지 않은 docs
+  rp_records_case_fails rp13b-review-page "$RP_WF/review/T01/index.html"            # ⑧ 11:25 — review/ 페이지는 기록 아님
+}
+
+test_rp_13c_repo_root_named_docs_uses_no_prefix() { # ⑤ 루트 이름이 소문자 docs
+  rp_setup
+  RP_REPO="$SANDBOX/d/docs"
+  mkdir -p "$RP_REPO"
+  git -C "$RP_REPO" init -q -b main
+  rp_put README.md $'docs repo\n'
+  rp_commit init >/dev/null
+  rp_rebase_here
+  rp_put plans/x/y/log.md $'log in docs repo\n'
+  local r1; r1=$(rp_commit records-no-prefix)
+  rp_review "$RP_BASE" "$r1" "$r1" '{}' "$r1"
+  rp_run
+  rp_assert_ok rp13c-no-prefix 0 0
+  rp_records_case_fails rp13c-docs-prefix docs/plans/x/y/log.md
+}
+
+test_rp_13d_range_of_only_record_commits_passes_with_no_code_notice() { # ⑥
+  rp_setup
+  rp_put "$RP_WF/log.md" $'log 1\n'
+  rp_put docs/plans/NEXT.md $'next 1\n'
+  local r1; r1=$(rp_commit rec1)
+  rp_put docs/measurement-log.md $'measure 1\n'
+  local r2; r2=$(rp_commit rec2)
+  rp_review "$RP_BASE" "$r2" "$r1 $r2" '{}' "$r1 $r2"
+  rp_run
+  rp_assert_ok rp13d 0 0
+  assert_stdout_match "$RP_W_RECORDS 2([^0-9]|\$)" rp13d-stdout-record-count
+  rp_assert_files rp13d-index index.html
+  local cpages; cpages=$(find "$RP_OUT" -maxdepth 1 -name 'c*.html')
+  [ -z "$cpages" ] || { echo "  [dbg] $cpages"; fail rp13d-no-commit-pages; }
+  assert_file_contains "$RP_OUT/index.html" "$RP_W_NO_CODE" rp13d-no-code-notice
+}
+
+test_rp_13e_record_commit_not_listed_is_read_as_code() { # ⑦ 적지 않으면 보통 커밋처럼 덩어리로
+  rp_setup
+  rp_put "$RP_WF/log.md" $'log a\nlog b\n'
+  local r; r=$(rp_commit rec-unlisted)
+  rp_review "$RP_BASE" "$r" "$r" '{}' ""
+  rp_cjson 1 "$r" "$(rp_file A "$r" "$RP_WF/log.md")"
+  rp_run
+  rp_assert_ok rp13e 2 0
+  rp_assert_files rp13e-files index.html c1.html
+}
+
+# ── rp_14 · ONLY (확인용) ───────────────────────────────────────────────────
+test_rp_14_only_narrows_line_checks_but_never_the_range_check() { # design 5.2 ONLY
+  rp_setup
+  rp_put a.txt $'only-a-1\n'
+  local c1; c1=$(rp_commit c1)
+  rp_put b.txt $'only-b-1\nonly-b-2\nonly-b-3\n'
+  local c2; c2=$(rp_commit c2)
+  # ① 범위 검사는 ONLY 에서도 돈다 — c1 을 빼면 실패
+  rp_review "$RP_BASE" "$c2" "$c2"
+  rp_cjson 1 "$c2" "$(rp_file A "$c2" b.txt)"
+  rp_run ONLY=1
+  rp_assert_fail rp14-range
+  rp_assert_no_pages rp14-range-no-pages
+  # ② 2 장의 덩어리를 비움 — ONLY 없이는 실패(대조군), ONLY=1 이면 통과 · 확인용 · 목차 없음
+  rp_out out2
+  rp_review "$RP_BASE" "$c2" "$c1 $c2"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" a.txt)"
+  rp_cjson 2 "$c2" "$(rp_file A "$c2" b.txt)"
+  rp_jq_edit "$RP_OUT/data/c2.json" '.files[0].chunks = []'
+  rp_run
+  rp_assert_fail rp14-control
+  rp_assert_no_pages rp14-control-no-pages
+  rp_run ONLY=1
+  assert_exit 0 rp14-only-exit0
+  assert_stdout_match "$RP_W_CHECK_ONLY" rp14-only-check-word
+  rp_assert_files rp14-only-c1 c1.html
+  rp_assert_absent rp14-only-no-index index.html c2.html
+  rp_assert_no_table rp14-only
+}
