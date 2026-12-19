@@ -5,7 +5,8 @@
 # 정책 (core.md §1 C3):
 #   - session_id 용 env var가 없으므로(문서 미보장), 에이전트가 자기 세션 상태파일 경로를
 #     알도록 매 턴 주입한다 — 컨텍스트가 요약돼도 모드·경로·PENDING 복구(일관성).
-#   - 상태: <project>/.claude/lazymode/<session_id> — SCHEMA=4(state-lib.sh 소유).
+#   - 상태: <project>/.claude/lazymode/<session_id> — SCHEMA=5(state-lib.sh 소유).
+#   - 작업(작업마다 게이트 상태): 지금 작업이나 보관한 작업이 있으면 빚 줄 뒤에 `[작업]` 한 줄(지금 작업 이름·상태 + 다른 작업 수·이름).
 #   - 손상 상태는 quarantine + UNSET 재생성(자동 변환 금지) — 다음 게이트가 재질문.
 #   - 긴급 빚(DEBT) 재주입: **모드·리셋 무관** DEBT=1 이면 **매 턴 빚 1줄** (해소 전 완료 선언 금지·차기 L1 빚 우선).
 #     빚 정본은 log.md '생략한 검증' — 훅은 재주입만, DEBT 토글은 set-state debt-clear(사용자 확인 후)만.
@@ -68,10 +69,35 @@ if [ "$DEBT" = "1" ]; then
   echo "[게이트] 긴급 빚 미해소(DEBT=1): 생략한 검증·리뷰·문서 후불 — 해소 전 '작업 완료' 선언 금지, 차기 L1 진입 시 빚 우선. 전항 해소 + 사용자 확인 후 set-state.sh debt-clear. (정본: 작업 폴더 log.md)"
 fi
 
+# 지금 작업과 보관한 작업(작업마다 게이트 상태 — 설계 4.6 · 5) — 빚 줄 뒤, 미독 줄 앞에 한 줄. 지금 작업도 보관 줄도 없으면 내지 않는다.
+#   `[작업] 지금: <짧은 이름>(<꼬리표>)` + 보관이 있으면 ` · 다른 작업 N: <이름>(<꼬리표>), …`(파일 차례 · 다섯까지 + ` 외 N`) + 전환·목록 안내.
+TASK_PATH_NOW=$(state_get "$STATE" TASK_PATH)
+TK_PARKED=$(state_task_list "$STATE" || true)
+if [ -n "$TASK_PATH_NOW" ] || [ -n "$TK_PARKED" ]; then
+  if [ -n "$TASK_PATH_NOW" ]; then
+    TK_LINE="[작업] 지금: $(state_task_label "$TASK_PATH_NOW")($(state_task_tag "$SPEC" "$MODE" "$PENDING"))"
+  else
+    TK_LINE="[작업] 지금: 없음"
+  fi
+  if [ -n "$TK_PARKED" ]; then
+    TK_N=0; TK_OTHERS=""
+    while IFS= read -r TK_L; do   # `<SPEC> <MODE> <PENDING> <경로>` — 경로 칸은 매개변수 확장으로 뗀다
+      [ -n "$TK_L" ] || continue
+      TK_N=$((TK_N + 1))
+      [ "$TK_N" -le 5 ] || continue
+      TK_S="${TK_L%% *}"; TK_L="${TK_L#* }"; TK_M="${TK_L%% *}"; TK_L="${TK_L#* }"; TK_P="${TK_L%% *}"
+      TK_OTHERS+="${TK_OTHERS:+, }$(state_task_label "${TK_L#* }")($(state_task_tag "$TK_S" "$TK_M" "$TK_P"))"
+    done <<< "$TK_PARKED"
+    [ "$TK_N" -le 5 ] || TK_OTHERS+=" 외 $((TK_N - 5))"
+    TK_LINE+=" · 다른 작업 $TK_N: $TK_OTHERS — 전환: set-state.sh task-switch <폴더> · 목록: set-state.sh tasks"
+  fi
+  echo "$TK_LINE"
+fi
+
 # 압축 뒤 작업 기록 미독(v4.5 I5①) — 종전 출력 뒤. 판정 불가(rc 1 — 출력 = 확인할 사이드카 경로)면
 #   판정 불가 한 줄만 낸다(차단은 걸지 않는다 — I7).
 RR_RC=0
-UNREAD=$(state_reread_unread "$(dirname -- "$STATE")" "$SESSION_ID" "$(state_get "$STATE" TASK_PATH)") || RR_RC=$?
+UNREAD=$(state_reread_unread "$(dirname -- "$STATE")" "$SESSION_ID" "$TASK_PATH_NOW") || RR_RC=$?
 if [ "$RR_RC" != 0 ]; then
   echo "[게이트] 압축 뒤 재독 상태 판정 불가 — 세션 사이드카 확인: ${UNREAD:-$(dirname -- "$STATE")/$SESSION_ID.compact}"
 elif [ -n "$UNREAD" ]; then
@@ -82,7 +108,7 @@ fi
 # 요구 대조 알림(v4.10 — 명세 6.1 ②) — 읽는 log(TASK_PATH + 사이드카 폴더)를 모아 종류마다 한 줄:
 #   위반(닫음 + 빈 칸) → 판정 불가 → 열린 빈 칸(`T01 1/2` — 처음 나온 차례 · 다섯 task 까지 + ` 외 N`) 차례.
 #   막히는 두 줄을 앞에. 찾은 것이 없으면 출력 없음(종전과 바이트 동일). 고정 지시는 trap 이라 이 뒤(출력 끝)에 온다.
-RQ_FINDINGS=$(state_reqcheck_findings "$(dirname -- "$STATE")" "$SESSION_ID" "$(state_get "$STATE" TASK_PATH)")
+RQ_FINDINGS=$(state_reqcheck_findings "$(dirname -- "$STATE")" "$SESSION_ID" "$TASK_PATH_NOW")
 RQ_VIOLATION=""; RQ_UNDECIDABLE=""; RQ_OPEN=""; RQ_OPEN_COUNT=0
 while IFS=$'\t' read -r RQ_KIND RQ_WHERE RQ_REST; do
   case "$RQ_KIND" in

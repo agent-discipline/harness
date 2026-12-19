@@ -48,7 +48,7 @@
 
 ## 5. 강제 경계 (훅 vs 판단)
 
-- **훅 강제(발생)**: 모드 선택 + 게이트 발생 — 직전 diff 게이트(질문→사용자 답변)가 처리되기 전 다음 Edit/Write/테스트 **차단**. 상태: `.claude/lazymode/<session_id>`(MODE + `PENDING_GATE`, 세션 단위 — 통과 시 `set-state.sh gate-pass`).
+- **훅 강제(발생)**: 모드 선택 + 게이트 발생 — 직전 diff 게이트(질문→사용자 답변)가 처리되기 전 다음 Edit/Write/테스트 **차단**. 상태: `.claude/lazymode/<session_id>`(MODE + `PENDING_GATE`, 작업마다 — 통과 시 `set-state.sh gate-pass`).
 - **문서/워커(판정)**: 질문 생성·이해 판정·루프 종료는 훅이 못 한다. 훅은 *발생*까지, **정답성은 워커 + 사용자 정직함**에 남는다(환원 불가).
 
 ## 6. 검증·기록

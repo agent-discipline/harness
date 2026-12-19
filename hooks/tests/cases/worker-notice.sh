@@ -23,11 +23,11 @@ wn_task_dir() { # <이름> → stdout: 작업 폴더 경로
   printf 'log body\n' > "$folder/log.md"
   printf '%s' "$folder"
 }
-# 상태파일을 통째로 쓴다(write_state 와 같은 SCHEMA=4 형식 + TASK_PATH 줄). TASK_PATH 인자 '-' = 줄 없음, '' = 빈 값 줄.
+# 상태파일을 통째로 쓴다(write_state 와 같은 SCHEMA=5 형식 + TASK_PATH 줄). TASK_PATH 인자 '-' = 줄 없음, '' = 빈 값 줄.
 wn_state() { # <MODE> <PENDING_GATE> <DEBT> <SPEC> <TASK_PATH|-> [상태파일 경로]
   local target="${6:-$STATE}"
   {
-    echo "SCHEMA=4"; echo "MODE=$1"; echo "SPEC=$4"; echo "PENDING_GATE=$2"; echo "DEBT=$3"
+    echo "SCHEMA=5"; echo "MODE=$1"; echo "SPEC=$4"; echo "PENDING_GATE=$2"; echo "DEBT=$3"
     if [ "$5" != "-" ]; then echo "TASK_PATH=$5"; fi
   } > "$target"
 }
@@ -134,6 +134,7 @@ wn_legacy_init() { # fixture 사본 → $WN_LEGACY_DIR (SCRIPT_DIR 기준 state-
     [ -f "$WN_LEGACY_SOURCE/$name" ] || fail legacy-fixture-missing
     cp "$WN_LEGACY_SOURCE/$name" "$WN_LEGACY_DIR/$name"
   done
+  legacy_schema_bump "$WN_LEGACY_DIR/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절)
 }
 wn_clear_state_dir() { find "$STATE_DIR" -mindepth 1 -delete 2>/dev/null || true; }
 # 상태 디렉토리를 비우고 시나리오를 세운다 → WN_JSON(그 시나리오의 입력) · WN_HOLD_LOCK(1 이면 실행 중 상태 lock 점유)
@@ -165,7 +166,7 @@ wn_prepare() { # <시나리오 이름>
     no-file-path)      wn_state auto 0 0 1 "$folder"
                        WN_JSON=$(jq -cn --arg c "$REPO" --arg s "$SID" \
                          '{hook_event_name:"PreToolUse", tool_name:"Write", tool_input:{}, cwd:$c, session_id:$s}') ;;
-    reset-pending)     wn_state auto 0 0 1 "$folder"; printf '%s\n' "$folder" > "$STATE.reset-pending"
+    reset-pending)     wn_state auto 0 0 1 "$folder"; printf '%s\n' "$(wn_task_dir matrix-next)" > "$STATE.reset-pending"   # 표지 = 지금 작업과 다른 새 폴더(설계 3.2 — 같은 폴더면 인계가 무변경이라 종전과 다르다: gate-guard.sh test_gt_75)
                        WN_JSON=$(wn_json PreToolUse Write "$REPO/src/a.c") ;;
     corrupt-state)     printf 'garbage not a state file\n' > "$STATE"; WN_JSON=$(wn_json PreToolUse Write "$REPO/src/a.c") ;;
     lock-held)         wn_state auto 0 0 1 "$folder"; WN_HOLD_LOCK=1; WN_JSON=$(wn_json PreToolUse Write "$REPO/src/a.c") ;;
@@ -198,6 +199,15 @@ wn_compare_with_legacy() { # <시나리오 이름> <want_notice>
     || { echo "  [dbg] $name exit legacy=$(cat "$capture/$legacy_tag.exit") new=$(cat "$capture/$new_tag.exit")"; fail "same-exit-$name"; }
   cmp -s "$capture/$legacy_tag.err" "$capture/$new_tag.err" \
     || { echo "  [dbg] $name stderr legacy=$(head -c 160 "$capture/$legacy_tag.err") new=$(head -c 160 "$capture/$new_tag.err")"; fail "same-stderr-$name"; }
+  # reset-pending 장면만: 새 훅의 인계는 등록이라 앞 작업(matrix — auto·SPEC=1·PENDING 0)이 보관 줄 하나로 남는다(설계 3.2 · U6).
+  #   종전에는 그 줄이 없으므로 비교에서 `PARKED=` 줄만 빼고(나머지 줄은 바이트·차례 그대로 견준다) 그 줄은 따로 본다.
+  if [ "$name" = "reset-pending" ]; then
+    grep -qxF "PARKED=1 auto 0 $(wn_task_dir matrix)" "$capture/$new_tag.state" \
+      || { echo "  [dbg] $name new state=$(tr '\n' ' ' < "$capture/$new_tag.state")"; fail "parked-line-$name"; }
+    [ "$(grep -c '^PARKED=' "$capture/$new_tag.state" || true)" = "1" ] || fail "parked-count-$name"
+    grep -v '^PARKED=' "$capture/$new_tag.state" > "$capture/$new_tag.state.np" || true
+    mv "$capture/$new_tag.state.np" "$capture/$new_tag.state"
+  fi
   cmp -s "$capture/$legacy_tag.state" "$capture/$new_tag.state" \
     || { echo "  [dbg] $name state legacy=$(tr '\n' ' ' < "$capture/$legacy_tag.state") new=$(tr '\n' ' ' < "$capture/$new_tag.state")"; fail "same-state-$name"; }
   local new_out; new_out=$(cat "$capture/$new_tag.out")
@@ -439,13 +449,15 @@ test_wn_09c() { # [명세 차단 경로 · 판정 순서 — auto 에서도 막�
   wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wn09c-first-pass-after-reread
 }
 
-test_wn_09d() { # [명세 차단 경로 · 판정 순서] reset-pending 인계 차단(UNSET 로 리셋) → 다시 합의·auto 뒤 첫 통과에 알림
-  local folder; folder=$(wn_task_dir reset)
+test_wn_09d() { # [명세 차단 경로 · 판정 순서] reset-pending 인계 차단(새 폴더로 등록 — UNSET) → 다시 합의·auto 뒤 첫 통과에 알림
+  # 표지 = 지금 작업과 다른 새 폴더(설계 3.2 — 같은 폴더면 인계가 상태 무변경이라 차단이 없다: gate-guard.sh test_gt_75).
+  local folder next; folder=$(wn_task_dir reset); next=$(wn_task_dir reset-next)
   wn_state auto 0 0 1 "$folder"
-  printf '%s\n' "$folder" > "$STATE.reset-pending"
+  printf '%s\n' "$next" > "$STATE.reset-pending"
   wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_quiet 2 wn09d-reset-pending-blocked
   [ ! -e "$STATE.reset-pending" ] || fail wn09d-precondition-handoff
-  wn_state auto 0 0 1 "$folder"
+  assert_state TASK_PATH "$next" wn09d-precondition-handoff-taskpath
+  wn_state auto 0 0 1 "$next"
   wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wn09d-first-pass-after-reset
 }
 
@@ -671,7 +683,7 @@ test_wn_14() { # [명세 동시에 들어온 호출 중 하나만 낸다("이미
   [ "$notices" = "1" ] || { echo "  [dbg] notices=$notices"; fail wn14-exactly-one-notice; }
   wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_quiet 0 wn14-after-race-quiet
   assert_single_line SCHEMA wn14-schema-single
-  assert_state SCHEMA 4 wn14-schema-intact
+  assert_state SCHEMA 5 wn14-schema-intact
 }
 
 test_wn_14b() { # [명세 "이미 냈나 확인 → 기록"이 한 잠금 안 · T8·U1] 둘째 호출이 확인·잠금에 닿은 것을 **관측한 뒤** 첫 호출을 풀어도 알림은 1개
@@ -1235,4 +1247,25 @@ test_wn_24() { # [U3 · 명세 보장 범위: 파이프로의 출력은 전부 �
   wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wn24-notice
   local bytes; bytes=$(wc -c < "$WN_LAST_STDOUT_FILE")
   [ "$bytes" -lt 4096 ] || { echo "  [dbg] 알림 stdout 바이트=$bytes"; fail wn24-shorter-than-pipe-buf; }
+}
+
+# ══ 작업마다 게이트 상태 — 구현 주체 알림이 지금 작업을 본다 (설계 docs/plans/2026-12-18/record-keeping/design.md 7.7 · R4) ══
+
+test_wn_tk_01() { # [U15 · R4 · 7.7 워커 알림] a 에서 알림 1회 → b 등록·합의 뒤 b 에서 1회 → task-switch a 로 돌아가면 다시 안 뜬다(TASK_PATH 마다 한 번)
+  local a b
+  a=$(wn_task_dir tk-a); b=$(wn_task_dir tk-b)
+  wn_state UNSET 0 0 0 -
+  run_hook task-mode-guard.sh "$(json_file PostToolUse Write "$a/log.md")"
+  set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" spec-approved "$STATE" >/dev/null 2>&1; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" mode auto "$STATE" >/dev/null 2>&1; set -e
+  wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wntk-a-first
+  wn_gate PreToolUse Edit "$REPO/src/a.c";  wn_assert_quiet 0 wntk-a-second
+  run_hook task-mode-guard.sh "$(json_file PostToolUse Write "$b/log.md")"
+  set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" spec-approved "$STATE" >/dev/null 2>&1; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" mode auto "$STATE" >/dev/null 2>&1; set -e
+  assert_state TASK_PATH "$b" wntk-b-current
+  wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_notice wntk-b-first
+  set +e; env HOME="$HOME_DIR" bash "$HOOKS_DIR/set-state.sh" task-switch "$a" "$STATE" >/dev/null 2>&1; HOOK_EXIT=$?; set -e
+  assert_exit 0 wntk-switch-a-exit
+  assert_state TASK_PATH "$a" wntk-a-current-again
+  assert_state SPEC 1 wntk-a-agreement-kept
+  wn_gate PreToolUse Write "$REPO/src/a.c"; wn_assert_quiet 0 wntk-a-back-no-renotice
 }

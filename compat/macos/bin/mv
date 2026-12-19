@@ -1,0 +1,22 @@
+#!/bin/bash
+# GNU `mv -T` (--no-target-directory) for the harness hooks on macOS.
+# BSD mv has no -T; with -T, DEST is always the name to replace, never a
+# directory to move into. Map it to BSD -h (don't follow a symlinked DEST) and
+# refuse a real directory DEST, as GNU does. Without -T, pass through.
+args=(); T=0; endopts=0
+for a in "$@"; do
+  if [ $endopts = 0 ] && [ "$a" = "--" ]; then endopts=1; args+=("$a"); continue; fi
+  if [ $endopts = 0 ] && [ "$a" = "--no-target-directory" ]; then T=1; continue; fi
+  if [ $endopts = 0 ] && [[ "$a" == -[!-]* ]] && [[ "$a" == *T* ]]; then
+    T=1; a="${a//T/}"; [ "$a" = "-" ] && continue
+  fi
+  args+=("$a")
+done
+if [ $T = 1 ]; then
+  dest="${args[${#args[@]}-1]}"
+  if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+    echo "mv: cannot overwrite directory '$dest' with non-directory" >&2; exit 1
+  fi
+  exec /bin/mv -h "${args[@]}"
+fi
+exec /bin/mv "${args[@]}"

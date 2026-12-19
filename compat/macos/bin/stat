@@ -1,0 +1,16 @@
+#!/bin/bash
+# GNU `stat -c FORMAT` for the harness hooks on macOS: maps %i (inode), %s (size)
+# to BSD `stat -f`. Anything else goes to /usr/bin/stat unchanged.
+fmt=""; deref=""; files=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c) fmt="$2"; shift 2 ;;
+    --format=*) fmt="${1#--format=}"; shift ;;
+    -L|--dereference) deref="-L"; shift ;;
+    --) shift; files+=("$@"); break ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+if [ -z "$fmt" ]; then exec /usr/bin/stat $deref "${files[@]}"; fi
+bsd="${fmt//%i/%i}"; bsd="${bsd//%s/%z}"
+exec /usr/bin/stat $deref -f "$bsd" -- "${files[@]}"

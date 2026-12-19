@@ -1,0 +1,15 @@
+#!/bin/bash
+# GNU sed's in-place form for the harness on macOS: `sed -i SCRIPT FILE` (no
+# suffix) becomes BSD `sed -i '' ...`, and the GNU escapes \t and \r in scripts
+# become the literal characters BSD sed needs. Other invocations pass through.
+args=(); inplace=0
+for a in "$@"; do
+  if [ "$a" = "-i" ]; then inplace=1; continue; fi
+  args+=("$a")
+done
+tab=$'\t'; cr=$'\r'
+for i in "${!args[@]}"; do
+  a="${args[$i]}"; a="${a//\\t/$tab}"; a="${a//\\r/$cr}"; args[$i]="$a"
+done
+if [ $inplace = 1 ]; then exec /usr/bin/sed -i '' "${args[@]}"; fi
+exec /usr/bin/sed "${args[@]}"

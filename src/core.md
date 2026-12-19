@@ -18,21 +18,21 @@
 
 ### 인터뷰 → 명세서 (진입 게이트)
 
-- 요구사항 수신 → **새 작업 폴더의 `log.md`를 먼저 만든다**(Write 도구로 — 질문·답이 그 폴더 `decisions.md`에 남게 — 생성 = 아래 리셋) → **전수 질문**(많아도 좋다 — 사전 코드 탐색은 워커 위임 가능하나 **질문·답변·명세 작성은 메인이 직접**. 묻는 것은 답에 따라 사용자가 받는 결과나 되돌리는 비용이 달라지는 것이고, 요청보다 작은 안이 있으면 그 안도 분기로 함께 묻는다. 그 밖의 것(답이 하나뿐이거나, 메인이 근거를 대고 정할 수 있고 나중에 바꾸기 쉬운 것)은 메인이 정해 명세의 "기본으로 정한 것"에 적고 합의 때 한꺼번에 보인다(합의 뒤에 생긴 결정은 log "진행 중 결정"). 검증 강도·리뷰 횟수를 낮추는 것은 늘 묻는다) → 사용자 전부 응답(자유 서술 포함) → `requirement-spec.md` 작성(`templates/requirement-spec.md`).
+- 요구사항 수신 → **새 작업 폴더의 `log.md`를 먼저 만든다**(Write 도구로 — 질문·답이 그 폴더 `decisions.md`에 남게 — 생성 = 아래 등록) → **전수 질문**(많아도 좋다 — 사전 코드 탐색은 워커 위임 가능하나 **질문·답변·명세 작성은 메인이 직접**. 묻는 것은 답에 따라 사용자가 받는 결과나 되돌리는 비용이 달라지는 것이고, 요청보다 작은 안이 있으면 그 안도 분기로 함께 묻는다. 그 밖의 것(답이 하나뿐이거나, 메인이 근거를 대고 정할 수 있고 나중에 바꾸기 쉬운 것)은 메인이 정해 명세의 "기본으로 정한 것"에 적고 합의 때 한꺼번에 보인다(합의 뒤에 생긴 결정은 log "진행 중 결정"). 검증 강도·리뷰 횟수를 낮추는 것은 늘 묻는다) → 사용자 전부 응답(자유 서술 포함) → `requirement-spec.md` 작성(`templates/requirement-spec.md`).
 - **필수 6칸**: ①목표·대상 ②경계·불변식 ③기준소스 ④금지영역 ⑤검증 방법 ⑥stakes(§3) — **한 칸이라도 비면 아직 L0**. "일단 구현하면서 정하자" 금지 — 모호하면 AskUserQuestion. + 자율성(auto/lazy) + **load-bearing 가정 1~2개**(예측형 실패모드 나열은 하지 않는다 — 날조 방지, 2개월 실측).
 - 사용자가 이미 명시한 칸은 재질문하지 않는다. 자명한 작업은 칸당 1행 축약.
 
-### 게이트 상태 전이 (훅 계약 — 상태파일 `.claude/lazymode/<session_id>`, SCHEMA=4)
+### 게이트 상태 전이 (훅 계약 — 상태파일 `.claude/lazymode/<session_id>`, SCHEMA=5)
 
 ```
-정상: 새 작업 폴더에 log.md 생성(**Write 도구로** — 리셋 → UNSET) → 인터뷰 ─(명세 합의 → set-state 기록)→ SPEC=1 ─(auto/lazy 2택)→ MODE ─→ L1 허용
-긴급: 새 작업 폴더에 log.md 생성(**Write 도구로** — 훅 관측 경로·리셋 발동) → 긴급 확인 → set-state가 MODE=auto·SPEC=1·DEBT=1 동시 기록 → L1
+정상: 새 작업 폴더에 log.md 생성(**Write 도구로** — 등록 → UNSET) → 인터뷰 ─(명세 합의 → set-state 기록)→ SPEC=1 ─(auto/lazy 2택)→ MODE ─→ L1 허용
+긴급: 새 작업 폴더에 log.md 생성(**Write 도구로** — 훅 관측 경로·등록 발동) → 긴급 확인 → set-state가 MODE=auto·SPEC=1·DEBT=1 동시 기록 → L1
 ```
 
-- 키: `MODE ∈ {UNSET,auto,lazy}` · `SPEC` · `DEBT` · `PENDING_GATE`(lazy) · `TASK_PATH`. **기록 주체 = set-state 스크립트만** — 상태파일 Edit/Write는 하드 거부(자가 우회 차단). 쓰기 = temp+mv 원자 교체·flock·grep 파서. 구 스키마·구 모드값 = 손상 → quarantine → 재질문.
+- 키: `MODE ∈ {UNSET,auto,lazy}` · `SPEC` · `DEBT` · `PENDING_GATE`(lazy) · `TASK_PATH`(지금 작업) · `PARKED`(보관). **기록 주체 = set-state 스크립트만** — 상태파일 Edit/Write는 하드 거부(자가 우회 차단). 쓰기 = temp+mv 원자 교체·flock·grep 파서. 구 스키마·구 모드값 = 손상 → quarantine → 재질문.
 - gate-guard: **SPEC=0 또는 MODE=UNSET이면 L1 쓰기 차단**. 기록 실패 시 차단 유지(fail-open 금지). reinject가 매 턴 모드·DEBT 1줄 재주입(요약 후 일관성).
-- **리셋**: 새 작업 폴더의 requirement-spec.md **또는 log.md** 생성 = task-mode-guard 리셋(SPEC=0·MODE=UNSET, **DEBT는 유지**).
-- **재합의(절차 규칙)**: 승인된 명세의 목표·불변식·범위 변경은 사용자 재합의. **한계**: 새 작업 폴더 문서를 만들지 않고 직전 SPEC=1을 타면 명세 재합의·긴급 확인·DEBT 기록이 전부 우회된다 — 훅이 task 경계를 관측 불가한 고유 한계이므로, **새 작업은 반드시 spec 또는 log 생성부터**(절차 규칙 — v3보다 우회 폭이 넓어 준수 의무가 강함).
+- **등록**: 새 작업 폴더의 requirement-spec.md **또는 log.md** 생성 = 그 폴더가 지금 작업(SPEC=0·MODE=UNSET부터), 앞 작업은 보관, **DEBT는 세션 공통**. 전환 `task-switch`(승인 창 — 합의를 만들지 않는다) · 끝난 작업 `task-close`. 기준 = `writing/work-records.md`.
+- **재합의(절차 규칙)**: 승인된 명세의 목표·불변식·범위 변경은 사용자 재합의. **한계**: 새 작업 폴더 문서를 만들지 않거나 합의된 다른 작업으로 바꿔 그 SPEC=1을 타면 명세 재합의·긴급 확인·DEBT 기록이 전부 우회된다 — 훅이 task 경계를 관측 불가한 고유 한계이므로, **새 작업은 반드시 spec 또는 log 생성부터**(절차 규칙 — v3보다 우회 폭이 넓어 준수 의무가 강함).
 
 ### C1 판별 (gate-guard) · C2 오류
 
@@ -112,13 +112,13 @@
 
 ## 7. 문서·기록
 
-- 작업 폴더 `docs/plans/YYYY-MM-DD/작업명/` = **requirement-spec.md + log.md** 2파일(`templates/`) + 훅이 덧붙이는 `decisions.md`(선택 질문·답 — 손대지 않는다). log는 발생 시점 append(`시각|사건|결과` — 사후 재구성 금지) + 리뷰 ledger + 생략한 검증(빚 정본) + 완료 요약.
-- **저장 위치 = 변경된 프로젝트**(cwd 아님). 상위 repo에는 roll-up 1줄만. 대상이 docs를 gitignore하면 로컬-only 기록으로 인정. **세션 재개** = 최신 작업 폴더의 spec 승인 상태 + log 마지막 행 + `decisions.md` + `docs/plans/NEXT.md`부터.
+- 작업 폴더 `docs/plans/YYYY-MM-DD/작업명/` = **requirement-spec.md + log.md** 2파일(`templates/`) + 훅이 덧붙이는 `decisions.md`(선택 질문·답 — 손대지 않는다). log는 발생 시점 append(사건마다 제목 한 줄+불릿 — 사후 재구성 금지) + 리뷰 ledger + 생략한 검증(빚 정본) + 완료 요약.
+- **저장 위치 = 변경된 프로젝트**(cwd 아님). 상위 repo에는 roll-up 1줄만. 대상이 docs를 gitignore하면 로컬-only 기록으로 인정. **세션 재개** = 최신 작업 폴더의 spec 승인 상태 + log 마지막 사건 + `decisions.md` + `docs/plans/NEXT.md`부터.
 - **압축 뒤 재독**: 맥락이 압축되면 작업 폴더의 spec·log·decisions.md를 메인이 전체 Read(offset·limit 없이) 한 뒤 진행한다(그 전까지 gate-guard가 L1 쓰기를 막는다).
 - **남은 기록**: 세션 시작 때 "직전 세션의 작업 폴더에 커밋되지 않은 변경" 알림을 보면 사용자에게 이어가기 / 기록만 커밋 / 되돌리기 중 하나를 묻는다 — 되돌리기는 사용자가 고른 뒤에만.
 - **고정 지시(절차 규칙)**: 대화에서 나온 계속 지켜야 하는 행동 지시(응답 언어 등)는 사용자 확인 뒤 `~/.claude/standing-instructions.md`에 올린다 — 매 턴 재주입된다.
 - 종료 시: `docs/measurement-log.md` 1행(<1분, 워커 모델·토큰 합 포함 — 완료 알림 usage) + **완료 요약**(핵심 diff before/after 스니펫 — **실파일에서 복사**, 메모리 재현·placeholder 금지, 조사·작성은 Opus 워커 위임).
-- **사이클 마감 2단 (검증 완료 *후* — '검증 완료' = §4 안전선+stakes 리뷰. 병합·push 전 작업 브랜치의 docs 커밋으로, 병합이 통제 밖이어도 이 시점. 병합 뒤 검증(배포 smoke 등) 결과는 후속 docs 브랜치 커밋→병합으로 NEXT에 반영 · 긴급은 DEBT=0 후 · 사전 예측 대신 사후 전망 · ②의 study-note 쓰기는 spec 범위 확인·금지영역이 우선 — 못 쓰면 보류 경로(issue-archive §1))**: ①프로젝트 `docs/plans/NEXT.md`(롤링 단일 문서, `templates/next.md`) 갱신 — 다음 작업 후보·발생 가능 문제·방법론 비교·대처·우선순위(관측 신호 기반만 — 자명 작업은 1행. NEXT 항목 착수도 새 작업 폴더 spec부터 — §1. log 완료 요약의 넷(확인하지 않은 것·뺀 것·더 나은 대안·이번 변경의 `단순화:` 주석 — 칸과 모으는 법 = `templates/log.md`)을 NEXT "다음에 확인할 것"으로 옮긴다) ②log의 **CS 이슈**를 study-note `issue/`에 아카이브(`playbooks/issue-archive.md` — 0건이면 log 1행).
+- **사이클 마감 2단 (검증 완료 *후* — '검증 완료' = §4 안전선+stakes 리뷰. 병합·push 전 작업 브랜치의 docs 커밋으로, 병합이 통제 밖이어도 이 시점. 병합 뒤 검증(배포 smoke 등) 결과는 후속 docs 브랜치 커밋→병합으로 NEXT에 반영 · 긴급은 DEBT=0 후 · 사전 예측 대신 사후 전망 · ②의 work-notes 쓰기는 spec 범위 확인·금지영역이 우선 — 못 쓰면 보류 경로(issue-archive §1))**: ①프로젝트 `docs/plans/NEXT.md`(롤링 단일 문서, `templates/next.md`) 갱신 — 다음 작업 후보·발생 가능 문제·방법론 비교·대처·우선순위(관측 신호 기반만 — 자명 작업은 1행. NEXT 항목 착수도 새 작업 폴더 spec부터 — §1. log 완료 요약의 넷(확인하지 않은 것·뺀 것·더 나은 대안·이번 변경의 `단순화:` 주석 — 칸과 모으는 법 = `templates/log.md`)을 NEXT "다음에 확인할 것"으로 옮긴다) ②log의 **CS 이슈**를 study-note `issue/`에 아카이브(`playbooks/issue-archive.md` — 0건이면 log 1행).
 
 ## 8. 조건부 문서 (트리거 시에만 — 각 ≤80줄(`writing/`·템플릿은 예외)·규칙은 한 곳에만)
 

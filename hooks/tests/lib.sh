@@ -68,9 +68,39 @@ json_prompt() { # <prompt>
     '{hook_event_name:"UserPromptSubmit", prompt:$p, cwd:$c, session_id:$s}'
 }
 
-# 상태·사이드카 셋업 (SCHEMA=4 — 1행 고정. SPEC 기본 1: 기존 "모드만 세팅" 케이스의 게이트 의미 보존)
+# 상태·사이드카 셋업 (SCHEMA=5 — 1행 고정. SPEC 기본 1: 기존 "모드만 세팅" 케이스의 게이트 의미 보존)
+#   SCHEMA=5 = 설계 docs/plans/2026-12-18/record-keeping/design.md 2절(U2 — 작업마다 게이트 상태 · PARKED 줄).
 write_state() { # MODE [PENDING] [DEBT] [SPEC]
-  { echo "SCHEMA=4"; echo "MODE=$1"; echo "SPEC=${4:-1}"; echo "PENDING_GATE=${2:-0}"; echo "DEBT=${3:-0}"; } > "$STATE"
+  { echo "SCHEMA=5"; echo "MODE=$1"; echo "SPEC=${4:-1}"; echo "PENDING_GATE=${2:-0}"; echo "DEBT=${3:-0}"; } > "$STATE"
+}
+# 보관한 작업 한 줄을 상태 파일 끝에 덧붙인다(설계 2.1절 꼴 `PARKED=<SPEC> <MODE> <PENDING_GATE> <작업 폴더>`).
+#   경로(넷째 칸부터 줄 끝)는 글자 그대로 — 공백 · 탭 · `=` 를 다듬지 않는다. 값 검사는 하지 않는다(손상 꼴도 만들 수 있게).
+write_parked() { # <SPEC> <MODE> <PENDING> <경로>
+  printf 'PARKED=%s %s %s %s\n' "$1" "$2" "$3" "$4" >> "$STATE"
+}
+# 상태 라이브러리를 이 셸에 불러 함수 단위로 시험할 때 쓴다 — source 실패 · 함수 없음에서 **반드시 실패**한다.
+#   왜: macOS /bin/bash 3.2 는 set -e 아래 source 한 파일의 문법 오류에서 셸을 끝내는데, sandbox_init 의 EXIT trap 이
+#   있으면 종료 코드가 trap 의 마지막 명령(rm) 값 0 이 된다 — 러너는 그 시험을 "통과"로 센다(2026-12-18 U1 관측의 원인 —
+#   `source` 뒤 `|| fail` 은 돌 기회가 없다). 그래서 source 전에 별도 프로세스의 `bash -n` 으로 문법을 먼저 보고,
+#   source 뒤에는 쓰려는 함수가 정의됐는지 본다(문법이 맞아도 함수 이름이 바뀌면 rc 127 이 rc 비교를 우연히 통과할 수 있다).
+source_state_lib() { # [함수 이름 ...]
+  local f
+  bash -n "$HOOKS_DIR/state-lib.sh" 2>/dev/null || fail state-lib-syntax
+  source "$HOOKS_DIR/state-lib.sh" || fail state-lib-source
+  for f in "$@"; do
+    declare -F "$f" >/dev/null 2>&1 || { echo "  [dbg] state-lib 에 함수 없음: $f"; fail "state-lib-missing-$f"; }
+  done
+}
+# 종전 훅 사본(fixtures/legacy*/state-lib.sh 를 sandbox 로 복사한 것)의 스키마 숫자를 지금 스키마로 맞춘다(U2 — 4 → 5).
+#   종전 비교 시험은 "스키마 숫자 말고는 같은 동작"을 보므로 sandbox 사본에서만 바꾼다(fixture 파일은 그대로).
+#   바꿀 줄 `STATE_SCHEMA=4` 이 정확히 한 번 있어야 하고, 바꾼 뒤 `STATE_SCHEMA=5` 가 정확히 한 번 있어야 한다.
+legacy_schema_bump() { # <sandbox 안 state-lib.sh 사본>
+  local n
+  n=$(grep -cx 'STATE_SCHEMA=4' "$1" || true)
+  [ "$n" = "1" ] || { echo "  [dbg] STATE_SCHEMA=4 lines=$n in $1"; fail legacy-schema-line-not-found; }
+  awk '$0 == "STATE_SCHEMA=4" { print "STATE_SCHEMA=5"; next } { print }' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+  n=$(grep -cx 'STATE_SCHEMA=5' "$1" || true)
+  [ "$n" = "1" ] || fail legacy-schema-line-not-patched
 }
 write_sidecar() { # <turn> <ts> <body>
   printf '#turn=%s\n#ts=%s\n%s' "$1" "$2" "$3" > "$SIDECAR"

@@ -1,19 +1,22 @@
-# state-lib.sh — 게이트 상태 계층 공용 라이브러리 (SCHEMA=4 — v4 2026-07-21).
+# state-lib.sh — 게이트 상태 계층 공용 라이브러리 (SCHEMA=5 — 작업마다 게이트 상태 2026-12-18 · 처음 SCHEMA=4 v4 2026-07-21).
 # 소유: harness-v4-slimdown task-04 (게이트 상태 전이 — core v4 §1). 상태를 읽거나 쓰는 훅이 source 한다:
 #   session-mode-guard / gate-guard / task-mode-guard / reinject-mode / set-state(CLI).
 # 이 파일은 실행 훅이 아니라 라이브러리다(settings.json 등록 금지 — 함수 정의만, source 시 부작용 없음).
 #
 # 계약 (core.md §1 C2·C3 · master-plan §2 C3):
-#   위치 <project>/.claude/lazymode/<session_id> — flat KEY=value, **1행 SCHEMA=4**.
+#   위치 <project>/.claude/lazymode/<session_id> — flat KEY=value, **1행 SCHEMA=5**.
 #   키: MODE ∈ {UNSET,auto,lazy} · SPEC ∈ {0,1}(명세 합의) · PENDING_GATE ∈ {0,1}(lazy) · DEBT ∈ {0,1}(긴급 빚) · TASK_PATH.
+#   맨 위 MODE·SPEC·PENDING_GATE·TASK_PATH = 지금 작업. 보관한 다른 작업은 줄마다
+#     `PARKED=<SPEC> <MODE> <PENDING_GATE> <작업 폴더>`(넷째 칸부터 줄 끝까지가 경로 — 공백·탭·= 그대로). DEBT 는 세션 공통 한 줄.
 #   쓰기 = temp + mv 원자 교체 + **전 writer 동일 flock(-w 2 재시도)**. 읽기 = grep 파서(source·eval 금지).
 #   session_id = **[A-Za-z0-9-] 만**(경로 traversal·구분자 차단). 허용 외 문자가 있으면 그 세션은 **stateless**
 #     로 간주 — sanitize 가 빈 문자열을 반환하고 호출부의 'sid 없음' 조기 경로(inert/스킵)를 탄다(cksum 변환 없음).
-#   손상(파싱불가·타입이상(파일 자리 디렉토리/심링크)·미지/구 SCHEMA(=3 포함)·구 모드값(pair/refactor/fast 포함)·비트 enum 위반/유실·키 중복)
+#   손상(파싱불가·타입이상(파일 자리 디렉토리/심링크)·미지/구 SCHEMA(=3·=4 포함)·구 모드값(pair/refactor/fast 포함)·비트 enum 위반/유실·키 중복
+#     ·CR·PARKED 줄 꼴 틀림/경로 중복/경로 = TASK_PATH)
 #     → quarantine(<path>.corrupt-<epoch> rename) → UNSET 재생성 → 게이트가 모드 재질문. **자동 변환 금지.**
 #   flock 획득 실패(재시도 후)·재생성 실패 = **판정 불가** → 함수 rc 1 (호출부 fail-closed: Pre 차단 / Post·Prompt 경고+통과).
 
-STATE_SCHEMA=4
+STATE_SCHEMA=5
 
 # session_id sanitize — 파일명 안전 문자만. 계약: [A-Za-z0-9-] (underscore·슬래시·점 등 제거).
 # 허용 외 문자가 하나라도 있으면(제거 발생) 그 세션은 **stateless** 로 간주해 **빈 문자열**을 반환한다 —
@@ -199,10 +202,11 @@ state_get() {
 
 # UNSET 기본 상태를 temp+mv로 쓴다. **호출자가 이미 flock 보유**(여기서 락 재획득 안 함). rc!=0 = 실패.
 # state_ensure_valid 의 부재-시드·격리후-재생성 공통 경로(중첩 flock 회피 — 단일 임계구역 유지).
+#   둘째 인자 = DEBT 값(기본 0 — 격리가 옛 파일의 빚을 옮길 때만 1).
 _state_seed_unset() {
-  local p="$1" tmp
+  local p="$1" debt="${2:-0}" tmp
   tmp=$(mktemp "$(dirname -- "$p")/.state.XXXXXX" 2>/dev/null) || return 1
-  printf 'SCHEMA=%s\nMODE=UNSET\nSPEC=0\nPENDING_GATE=0\nDEBT=0\n' "$STATE_SCHEMA" > "$tmp" 2>/dev/null \
+  printf 'SCHEMA=%s\nMODE=UNSET\nSPEC=0\nPENDING_GATE=0\nDEBT=%s\n' "$STATE_SCHEMA" "$debt" > "$tmp" 2>/dev/null \
     || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$p" 2>/dev/null || { rm -f "$tmp"; return 1; }
 }
@@ -229,12 +233,16 @@ state_init() {
 #   - 다중 쌍은 **한 flock 안 원자 1회**로 반영(태스크 리셋 등 트랜잭션 갱신 — 부분갱신 창 없음).
 #   - SCHEMA 라인은 항상 1행으로 유지(재구성 시 선두 고정). 파일 없으면 SCHEMA+UNSET 기본값 시드 후 키 반영.
 #   - 파서/쓰기 모두 sed 치환 대신 grep -v 재구성(값의 특수문자·구분자 escape 문제 회피 — 예: TASK_PATH 경로).
+#   - 키·값에 개행(\n)·CR(\r)이 하나라도 있으면 아무것도 쓰지 않고 rc 2(값에 줄을 실어 상태 파일에 꾸민 줄을 끼워 넣는 길을 막는다).
 # 반환 비-0 = 갱신 실패(호출측 fail-closed 판단 근거). 인자 홀수(쌍 불일치)면 비-0.
 state_set() {
   local p="$1"; shift
-  local dir lock keyre="SCHEMA" i n _ed_rc
+  local dir lock keyre="SCHEMA" i n _ed_rc _arg
   n=$#
   [ "$n" -ge 2 ] && [ $((n % 2)) -eq 0 ] || return 2   # 최소 한 쌍 + 짝수 인자
+  for _arg in "$@"; do
+    case "$_arg" in *$'\n'*|*$'\r'*) return 2 ;; esac  # 디렉토리·잠금·임시 파일보다 앞 — 거부 시 아무것도 만들지 않는다
+  done
   dir=$(dirname -- "$p"); lock="$p.lock"
   local -a pairs=("$@")
   # 제외 regex = SCHEMA + 모든 대상 key (짝수 인덱스)
@@ -272,9 +280,10 @@ state_set() {
 }
 
 # 손상 검사 + 격리·재생성 + 부재-시드. state_ensure_valid <path>
-#   판정: ① 타입 이상(존재하나 정규 파일 아님 = 디렉토리/fifo, 또는 심링크) ② 1행 SCHEMA≠4(미지·구 스키마 — =3 포함)
+#   판정: ① 타입 이상(존재하나 정규 파일 아님 = 디렉토리/fifo, 또는 심링크) ② 1행 SCHEMA≠5(미지·구 스키마 — =3·=4 포함)
 #         ③ MODE 값이 enum 밖(구 모드값 포함) ④ SPEC/PENDING_GATE/DEBT 가 **정확히 1회** 존재하지 않음(유실=0회 또는
-#            중복=2회+) 또는 값 enum 위반 ⑤ 알려진 키 중복(2회+) → 손상 → <path>.corrupt-<epoch> rename → UNSET 새 파일.
+#            중복=2회+) 또는 값 enum 위반 ⑤ 알려진 키 중복(2회+) ⑥ 파일 안 CR ⑦ PARKED 줄 꼴 틀림·경로 중복·경로 = TASK_PATH
+#            → 손상 → <path>.corrupt-<epoch> rename → UNSET 새 파일(보관 줄도 함께 — fail-closed. 옛 파일의 `DEBT=1` 줄만 옮긴다).
 #   부재: 같은 flock 안에서 UNSET 재생성(init-if-absent — rename→재생성 TOCTOU 공백 창 제거).
 #   전 과정 flock(-w 2, quarantine·재생성이 원자적으로 보이도록) — 동시 훅의 이중 격리 방지.
 # 종료: rc 0 = 유효/재생성 완료(전역 STATE_QUARANTINED ∈ {0,1}로 격리 여부 노출),
@@ -322,13 +331,36 @@ state_ensure_valid() {
         if [ "${c:-0}" != 1 ]; then corrupt=1; break; fi
         state_valid_bit "$(grep -E "^$k=" "$p" 2>/dev/null | head -1 | cut -d= -f2-)" || corrupt=1
       done
+      # CR 이 파일 어디든 있으면 손상(줄 끝 CR 로 꼴 검사를 비켜 가는 길 차단).
+      if [ "$corrupt" = 0 ] && grep -q "$(printf '\r')" "$p" 2>/dev/null; then corrupt=1; fi
+      # PARKED 줄: 꼴 `PARKED=[01] (UNSET|auto|lazy) [01] /.+` · 경로(넷째 칸부터 줄 끝)끼리 중복 없음 · 경로 ≠ TASK_PATH.
+      #   PARKED 는 여러 줄이 정상이라 위 중복 키 목록에 넣지 않는다. 바이트로 비교(LC_ALL=C). awk 실패(읽기 등)도 손상으로 본다.
+      if [ "$corrupt" = 0 ]; then
+        LC_ALL=C awk '
+          /^TASK_PATH=/ { if (!tps) { tp = substr($0, 11); tps = 1 }; next }
+          /^PARKED=/ { path = $0
+                       if (!sub(/^PARKED=[01] (UNSET|auto|lazy) [01] \//, "/", path) || path == "/") { bad = 1; exit }
+                       if (path in seen) { bad = 1; exit }
+                       seen[path] = 1; order[++n] = path }
+          END { if (bad) exit 1
+                if (tps) for (i = 1; i <= n; i++) if (order[i] == tp) exit 1 }
+        ' "$p" >/dev/null 2>&1 || corrupt=1
+      fi
     fi
     [ "$corrupt" = 0 ] && { printf 'V'; exit 0; }
+    # 긴급 빚은 격리를 넘어 옮긴다(DEBT 는 세션 공통 — 조용히 사라지면 안 된다). 이름 바꾸기 전, 잠금 안에서 읽는다.
+    #   정규 파일에 줄 전체가 정확히 `DEBT=1` 인 줄이 하나라도 있으면 1. 읽기 실패(grep rc 2+)도 1(없다고 보지 않는다).
+    #   타입 이상(디렉토리·fifo·심링크)은 읽지 않는다 → 0. 합의·PENDING_GATE·TASK_PATH·보관 줄은 옮기지 않는다.
+    debt=0
+    if [ -f "$p" ] && [ ! -L "$p" ]; then
+      grc=0; grep -qx 'DEBT=1' -- "$p" 2>/dev/null || grc=$?
+      [ "$grc" = 1 ] || debt=1
+    fi
     # 격리: <path>.corrupt-<epoch> (충돌 시 -N suffix). rename 실패 = 원본 보존 + E(rm 금지).
     ts=$(date +%s 2>/dev/null || echo 0); dest="$p.corrupt-$ts"; n=0
     while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n+1)); dest="$p.corrupt-$ts-$n"; done
     mv -f -- "$p" "$dest" 2>/dev/null || { printf 'E'; exit 0; }
-    _state_seed_unset "$p" || { printf 'E'; exit 0; }
+    _state_seed_unset "$p" "$debt" || { printf 'E'; exit 0; }
     printf 'Q'
   )
   case "$r" in
@@ -336,6 +368,171 @@ state_ensure_valid() {
     V|I) return 0 ;;
     *)  return 1 ;;                                # E 또는 예상 밖 → 판정 불가
   esac
+}
+
+# 작업 폴더 canonical 경로 — 상대 경로는 <base> 기준. 실재하는 부분의 심볼릭 링크를 풀고 `..`·끝 `/` 를 정리한다(없는 경로도 받는다).
+#   task-mode-guard 의 canon 을 옮긴 것(동작 무변경). 실패 = 비-0(출력 없음).
+state_canon_dir() { # <dir> <base> → stdout canonical 경로
+  local d="${1:-}"
+  case "$d" in /*) ;; *) d="${2:-}/$d" ;; esac
+  realpath -m -- "$d" 2>/dev/null || realpath -- "$d" 2>/dev/null \
+    || python3 -I -S -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$d" 2>/dev/null
+}
+
+# 작업 상태 다시 쓰기의 공통 뼈대(state_task_* 쓰기 함수 — 내부용): 디렉토리 보장 → 잠금 → 1행이 정확히 SCHEMA=5 인지 →
+#   awk 프로그램으로 새 파일(임시) → mv. awk 는 바이트로(LC_ALL=C) 돌고 폴더는 ENVIRON["_ST_F"] 로 받는다(-v 는 역슬래시를 해석한다).
+#   rc: 0 바꿈 · 10/11 awk 가 낸 무변경(임시 파일만 지움) · 2/3 awk 가 12/13 으로 낸 무변경(awk 자신의 오류 rc 2 와 섞이지 않게
+#   12·13 으로 받아 옮긴다) · 6 SCHEMA≠5(파일 없음 포함 — 쓰지 않는다, 옛 꼴의 합의를 새 꼴로 옮기지 않게: 설계 A6)
+#   · 1 디렉토리·잠금·임시 파일·awk·mv 실패. 상태 파일은 0 일 때만 바뀐다.
+_state_task_rewrite() { # <state> <awk 프로그램> [폴더]
+  local p="$1" prog="$2" folder="${3:-}" dir lock _ed_rc
+  dir=$(dirname -- "$p"); lock="$p.lock"
+  _ed_rc=0; state_ensure_dir "$dir" || _ed_rc=$?
+  case "$_ed_rc" in
+    0) ;;
+    3) _state_warn_unprotected ;;
+    *) return 1 ;;
+  esac
+  (
+    exec 9>>"$lock" 2>/dev/null || exit 1
+    flock -x -w 2 9 2>/dev/null || exit 1
+    { [ -f "$p" ] && [ ! -L "$p" ] && [ "$(head -n 1 -- "$p" 2>/dev/null)" = "SCHEMA=$STATE_SCHEMA" ]; } || exit 6
+    tmp=$(mktemp "$dir/.state.XXXXXX" 2>/dev/null) || exit 1
+    arc=0
+    _ST_F="$folder" LC_ALL=C awk -v schema="SCHEMA=$STATE_SCHEMA" "$prog" "$p" > "$tmp" 2>/dev/null || arc=$?
+    case "$arc" in
+      0) mv -f "$tmp" "$p" 2>/dev/null || { rm -f "$tmp"; exit 1; } ;;
+      10|11) rm -f "$tmp"; exit "$arc" ;;
+      12|13) rm -f "$tmp"; exit $((arc - 10)) ;;
+      *) rm -f "$tmp"; exit 1 ;;
+    esac
+  )
+}
+
+# 작업 폴더 등록 — 처음 보는 폴더를 지금 작업(UNSET·SPEC=0·PENDING_GATE=0)으로 만들고 앞 지금 작업은 값 그대로 보관 줄로.
+#   rc 0 새로 등록 · 10 이미 지금 작업(무변경) · 11 보관된 작업(무변경 — 자동 전환 없음) · 4 폴더 꼴 거부(절대 경로 아님·빈 값·
+#   개행·CR — 잠금 전, 아무것도 만들지 않음) · 6 SCHEMA≠5(쓰지 않음) · 1 잠금·쓰기 실패.
+#   새 파일 = SCHEMA=5 + (SCHEMA·MODE·SPEC·PENDING_GATE·TASK_PATH 를 뺀 나머지 줄 — DEBT·PARKED·모르는 키, 차례 그대로)
+#     + (지금 TASK_PATH 가 절대 경로이고 세 값이 enum 안이면 PARKED=<SPEC> <MODE> <PENDING> <TASK_PATH>) + MODE=UNSET SPEC=0
+#     PENDING_GATE=0 TASK_PATH=<폴더>. 경로 칸은 바이트 그대로 옮긴다(read 로 가르지 않는다 — 끝 공백·탭이 잘린다).
+#   호출부는 state_ensure_valid 뒤에 부른다 — rc 6 은 그 사이에 파일이 바뀐 것이라 rc 1 과 같이 다룬다.
+state_task_register() { # <state> <folder> → rc 0/10/11/4/6/1
+  local folder="${2:-}"
+  case "$folder" in /*) ;; *) return 4 ;; esac
+  case "$folder" in *$'\n'*|*$'\r'*) return 4 ;; esac
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"] }
+    /^SCHEMA=/ { next }
+    /^TASK_PATH=/    { if (!tps) { tp = substr($0, 11); tps = 1 }; next }
+    /^MODE=/         { if (!ms) { m = substr($0, 6); ms = 1 }; next }
+    /^SPEC=/         { if (!ss) { s = substr($0, 6); ss = 1 }; next }
+    /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 }; next }
+    /^PARKED=/ { path = $0; if (sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) parked = 1 }
+    { keep[++k] = $0 }
+    END {
+      if (tps && tp == f) exit 10
+      if (parked) exit 11
+      print schema
+      for (i = 1; i <= k; i++) print keep[i]
+      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
+        print "PARKED=" s " " m " " pg " " tp
+      print "MODE=UNSET"; print "SPEC=0"; print "PENDING_GATE=0"; print "TASK_PATH=" f
+    }' "$folder"
+}
+
+# 등록된 작업으로 돌아가기 — 대상의 보관 줄을 맨 위로 올리고 지금 작업은 값 그대로 보관 줄로(register 와 같은 조건).
+#   rc 0 바꿈 · 10 이미 지금 작업 · 3 지금 작업의 PENDING_GATE=1(이해 게이트 대기 — 등록 안 된 대상이어도) · 2 등록 안 됨
+#   · 6 SCHEMA≠5 · 1 잠금·쓰기 실패. 판정 차례 = SCHEMA → 10 → 3 → 2(set-state 의 등록 분기는 rc 2 에서만 가므로 게이트 대기 중엔
+#   등록도 하지 않는다). **대상의 세 값은 그 보관 줄에서만 온다** — 인자로 값을 받지 않는다(합의를 만들지 않는다).
+#   경로 칸은 바이트 그대로(read 로 가르지 않는다).
+state_task_switch() { # <state> <folder> → rc 0/10/3/2/6/1
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"] }
+    /^SCHEMA=/ { next }
+    /^TASK_PATH=/    { if (!tps) { tp = substr($0, 11); tps = 1 }; next }
+    /^MODE=/         { if (!ms) { m = substr($0, 6); ms = 1 }; next }
+    /^SPEC=/         { if (!ss) { s = substr($0, 6); ss = 1 }; next }
+    /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 }; next }
+    /^PARKED=/ { path = $0
+                 if (!found && sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) {
+                   found = 1; ts = substr($0, 8, 1); r = substr($0, 10); i = index(r, " ")
+                   tm = substr(r, 1, i - 1); tpg = substr(r, i + 1, 1); next } }
+    { keep[++k] = $0 }
+    END {
+      if (tps && tp == f) exit 10
+      if (pg == "1") exit 13
+      if (!found) exit 12
+      print schema
+      for (i = 1; i <= k; i++) print keep[i]
+      if (tps && substr(tp, 1, 1) == "/" && m ~ /^(UNSET|auto|lazy)$/ && s ~ /^[01]$/ && pg ~ /^[01]$/)
+        print "PARKED=" s " " m " " pg " " tp
+      print "MODE=" tm; print "SPEC=" ts; print "PENDING_GATE=" tpg; print "TASK_PATH=" f
+    }' "${2:-}"
+}
+
+# 끝난 작업 지우기 — 보관된 작업이면 그 보관 줄만 지우고(나머지 줄 차례 그대로), 지금 작업이면 TASK_PATH 줄을 지우고
+#   MODE·SPEC·PENDING_GATE = UNSET/0/0(지금 작업 없음 — L1 막힘). DEBT·다른 보관 줄·모르는 키는 그대로. 폴더·문서는 건드리지 않는다.
+#   rc 0 지움 · 2 등록 안 됨 · 3 대상의 PENDING_GATE=1(설명하지 않은 diff 를 둔 채 합의를 지우지 않는다) · 6 SCHEMA≠5 · 1 실패.
+state_task_close() { # <state> <folder> → rc 0/2/3/6/1
+  _state_task_rewrite "${1:-}" '
+    BEGIN { f = ENVIRON["_ST_F"] }
+    /^SCHEMA=/ { next }
+    { line[++k] = $0 }
+    /^TASK_PATH=/    { if (!tps) { tp = substr($0, 11); tps = 1 } }
+    /^PENDING_GATE=/ { if (!ps) { pg = substr($0, 14); ps = 1 } }
+    /^PARKED=/ { path = $0
+                 if (!hit && sub(/^PARKED=[01] (UNSET|auto|lazy) [01] /, "", path) && path == f) {
+                   hit = k; r = substr($0, 10); hpg = substr(r, index(r, " ") + 1, 1) } }
+    END {
+      if (tps && tp == f) {
+        if (pg == "1") exit 13
+        print schema
+        for (i = 1; i <= k; i++) if (line[i] !~ /^(TASK_PATH|MODE|SPEC|PENDING_GATE)=/) print line[i]
+        print "MODE=UNSET"; print "SPEC=0"; print "PENDING_GATE=0"
+        exit 0
+      }
+      if (!hit) exit 12
+      if (hpg == "1") exit 13
+      print schema
+      for (i = 1; i <= k; i++) if (i != hit) print line[i]
+    }' "${2:-}"
+}
+
+# source=clear 리셋 — 지금 작업 MODE·SPEC·PENDING_GATE = UNSET/0/0, PARKED 줄 전부 삭제, DEBT·TASK_PATH·모르는 키 유지. 한 잠금 1회.
+#   rc 0 · 6 SCHEMA≠5(쓰지 않음) · 1 잠금·쓰기 실패.
+state_task_reset_all() { # <state> → rc 0/6/1
+  _state_task_rewrite "${1:-}" '
+    /^(SCHEMA|MODE|SPEC|PENDING_GATE|PARKED)=/ { next }
+    { keep[++k] = $0 }
+    END { print schema; for (i = 1; i <= k; i++) print keep[i]; print "MODE=UNSET"; print "SPEC=0"; print "PENDING_GATE=0" }'
+}
+
+# 보관한 작업 목록 — stdout 줄마다 `<SPEC> <MODE> <PENDING> <경로>`(보관 줄만, 파일 차례, 경로 바이트 그대로). 잠금 없이 읽는다
+#   (state_get 과 같은 규약 — 쓰기가 원자 mv 라 반쯤 쓴 파일은 보이지 않는다). 호출부는 state_ensure_valid 뒤에 부른다.
+state_task_list() { # <state>
+  LC_ALL=C awk '/^PARKED=/ { print substr($0, 8) }' "${1:-}" 2>/dev/null
+}
+
+# 표시용 짧은 이름 — …/docs/plans/YYYY-MM-DD/<이름> 이면 `YYYY-MM-DD/<이름>`, 아니면 basename. 명령 인자로는 받지 않는다(전체 경로만).
+state_task_label() { # <경로>
+  local p="${1:-}" name parent date
+  name="${p##*/}"; parent="${p%/*}"; date="${parent##*/}"
+  case "${parent%/*}" in
+    */docs/plans)
+      case "$date" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) printf '%s/%s' "$date" "$name"; return 0 ;;
+      esac ;;
+  esac
+  printf '%s' "$name"
+}
+
+# 작업 상태 꼬리표(재주입 [작업] 줄 · set-state tasks 공통) — SPEC=0 미합의 · SPEC=1·UNSET 모드 미선택 · lazy·PENDING=1 lazy·게이트 대기
+#   · 그 밖은 MODE 그대로(auto 는 PENDING 과 무관하게 auto).
+state_task_tag() { # <SPEC> <MODE> <PENDING>
+  if [ "${1:-}" != "1" ]; then printf '미합의'
+  elif [ "${2:-}" = "UNSET" ] || [ -z "${2:-}" ]; then printf '모드 미선택'
+  elif [ "$2" = "lazy" ] && [ "${3:-}" = "1" ]; then printf 'lazy·게이트 대기'
+  else printf '%s' "$2"; fi
 }
 
 # ── v4.5 압축 뒤 재독 · 고정 지시 (decision-archive-compact-reread §10) ─────────────────

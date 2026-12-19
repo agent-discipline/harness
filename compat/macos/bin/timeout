@@ -1,0 +1,15 @@
+#!/usr/bin/perl
+# GNU timeout subset for macOS: timeout SECONDS COMMAND [ARGS...]  (exit 124 on timeout)
+use strict; use warnings;
+my $secs = shift @ARGV // die "timeout: missing duration\n";
+$secs =~ s/s$//;
+@ARGV or die "timeout: missing command\n";
+my $pid = fork() // die "timeout: fork failed\n";
+if ($pid == 0) { exec { $ARGV[0] } @ARGV or exit 127; }
+my $timed_out = 0;
+local $SIG{ALRM} = sub { $timed_out = 1; kill 'TERM', $pid; };
+alarm $secs;
+waitpid($pid, 0); my $st = $?;
+alarm 0;
+exit 124 if $timed_out;
+exit($st & 127 ? 128 + ($st & 127) : $st >> 8);

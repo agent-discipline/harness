@@ -1,0 +1,35 @@
+#!/usr/bin/python3 -I
+# flock(1) subset for macOS (util-linux is Linux-only), used by the harness hooks:
+#   flock [-x|-e|-s|-u] [-n] [-w SECONDS] FD
+# Locks an inherited file descriptor with flock(2). The lock belongs to the open
+# file description, so it stays held by the caller after this process exits —
+# the same semantics as util-linux flock on an fd.
+import fcntl, sys, time
+args = sys.argv[1:]
+op, nb, wait, fd = fcntl.LOCK_EX, False, None, None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a in ("-x", "-e", "--exclusive"): op = fcntl.LOCK_EX
+    elif a in ("-s", "--shared"): op = fcntl.LOCK_SH
+    elif a in ("-u", "--unlock"): op = fcntl.LOCK_UN
+    elif a in ("-n", "--nb", "--nonblock"): nb = True
+    elif a in ("-w", "--timeout", "--wait"):
+        i += 1; wait = float(args[i])
+    elif a.isdigit() and fd is None: fd = int(a)
+    else:
+        sys.stderr.write("flock (harness-compat): unsupported argument %r\n" % a); sys.exit(64)
+    i += 1
+if fd is None:
+    sys.stderr.write("flock (harness-compat): file descriptor required\n"); sys.exit(64)
+if op == fcntl.LOCK_UN:
+    fcntl.flock(fd, op); sys.exit(0)
+deadline = None if wait is None else time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(fd, op | fcntl.LOCK_NB); sys.exit(0)
+    except BlockingIOError:
+        if nb or (deadline is not None and time.monotonic() >= deadline): sys.exit(1)
+        time.sleep(0.02)
+    except OSError as e:
+        sys.stderr.write("flock (harness-compat): %s\n" % e); sys.exit(1)

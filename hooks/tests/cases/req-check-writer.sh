@@ -10,7 +10,16 @@
 
 RW_BASE_SHA=d38839a
 RW_LEGACY_SOURCE="$TESTS_DIR/fixtures/legacy-d38839a"
-RW_RESET_MSG='새 작업 폴더 감지'
+RW_RESET_MSG='새 작업 폴더 감지'   # 종전(U5 전) stderr 안내 — U5 뒤에는 stderr 에 없어야 한다(아래 부정 assert 에서만 쓴다)
+# U5(설계 docs/plans/2026-12-18/record-keeping/design.md 4.2): 등록 안내는 stdout JSON 의 additionalContext 로 — 모델에게 보이게.
+#   종전 stderr 안내('새 작업 폴더 감지')는 지운다. 그래서 "리셋 메시지" assert 는 stdout JSON 을 jq 로 본다.
+rw_assert_register_notice() { # <assert-id> — stdout 이 JSON 하나 · PostToolUse · additionalContext 에 '새 작업' · stderr 에 종전 안내 없음
+  printf '%s' "$HOOK_STDOUT" | jq -se 'length == 1 and .[0].hookSpecificOutput.hookEventName == "PostToolUse"
+      and (.[0].hookSpecificOutput.additionalContext | type == "string" and contains("새 작업"))' >/dev/null 2>&1 \
+    || { echo "  [dbg] stdout=$(printf '%s' "$HOOK_STDOUT" | head -c 240)"; fail "$1"; }
+  assert_stderr_no_match "$RW_RESET_MSG" "$1-not-in-stderr"
+}
+rw_assert_no_stdout() { [ -z "$HOOK_STDOUT" ] || { echo "  [dbg] stdout=$(printf '%s' "$HOOK_STDOUT" | head -c 240)"; fail "$1"; }; }   # <assert-id>
 
 # ── 셋업 ────────────────────────────────────────────────────────────────────────
 rw_sidecar() { printf '%s' "$STATE_DIR/$SID.req-check-paths"; }
@@ -21,8 +30,8 @@ rw_folder() { # <저장소 루트> <이름> → stdout: 작업 폴더(canonical 
   printf 'l\n' > "$folder/log.md"; printf 's\n' > "$folder/requirement-spec.md"
   printf '%s' "$folder"
 }
-rw_state() { # <MODE> <SPEC> <PENDING> <DEBT> [TASK_PATH] — SCHEMA=4 상태파일을 새로 쓴다
-  { echo "SCHEMA=4"; echo "MODE=$1"; echo "SPEC=$2"; echo "PENDING_GATE=$3"; echo "DEBT=$4"
+rw_state() { # <MODE> <SPEC> <PENDING> <DEBT> [TASK_PATH] — SCHEMA=5 상태파일을 새로 쓴다
+  { echo "SCHEMA=5"; echo "MODE=$1"; echo "SPEC=$2"; echo "PENDING_GATE=$3"; echo "DEBT=$4"
     [ -z "${5:-}" ] || echo "TASK_PATH=$5"; } > "$STATE"
 }
 # agent 인자: none = agent_id 키 없음 · empty = "" · null = null · 그 밖 = 워커 agent_id 값(+agent_type)
@@ -85,6 +94,7 @@ rw_legacy_init() {
     [ -f "$RW_LEGACY_SOURCE/$name" ] || fail legacy-fixture-missing
     cp "$RW_LEGACY_SOURCE/$name" "$RW_LEGACY_DIR/$name"
   done
+  legacy_schema_bump "$RW_LEGACY_DIR/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절)
 }
 rw_clear_state_dir() { find "$STATE_DIR" -mindepth 1 -delete 2>/dev/null || true; }
 # 시나리오: 상태 디렉토리를 비우고 상태파일(auto · SPEC=1 · TASK_PATH=직전 폴더)을 세운 뒤 같은 stdin 으로 기준 훅 · 새 훅을 돌린다.
@@ -119,6 +129,7 @@ test_rw_a01_worker_write_of_new_log_md_keeps_state_bytes() { # [1] agent_id 가 
   rw_assert_state_bytes_same "$SANDBOX/before" a01-state-same
   assert_state TASK_PATH "$prev" a01-task-path-kept
   assert_stderr_no_match "$RW_RESET_MSG|SPEC=0|MODE=UNSET" a01-no-reset-msg
+  rw_assert_no_stdout a01-no-stdout-notice   # U5: 안내가 stdout JSON 으로 옮겨도 워커·재진입은 조용하다
   rw_assert_no_sidecar a01-no-sidecar
   [ ! -e "$STATE.reset-pending" ] || fail a01-no-reset-marker
 }
@@ -131,6 +142,7 @@ test_rw_a02_worker_write_of_new_requirement_spec_keeps_state_bytes() { # [1] req
   assert_exit 0 a02-exit
   rw_assert_state_bytes_same "$SANDBOX/before" a02-state-same
   assert_stderr_no_match "$RW_RESET_MSG|SPEC=0|MODE=UNSET" a02-no-reset-msg
+  rw_assert_no_stdout a02-no-stdout-notice   # U5: 안내가 stdout JSON 으로 옮겨도 워커·재진입은 조용하다
   rw_assert_no_sidecar a02-no-sidecar
 }
 
@@ -159,6 +171,7 @@ test_rw_a04_worker_write_in_other_repo_folder_keeps_state() { # [1] 다른 저�
   assert_exit 0 a04-exit
   rw_assert_state_bytes_same "$SANDBOX/before" a04-state-same
   assert_stderr_no_match "$RW_RESET_MSG" a04-no-reset-msg
+  rw_assert_no_stdout a04-no-stdout-notice   # U5: 안내가 stdout JSON 으로 옮겨도 워커·재진입은 조용하다
   rw_assert_no_sidecar a04-no-sidecar
 }
 
@@ -183,7 +196,7 @@ test_rw_a06_main_write_without_agent_id_still_resets() { # [1 회귀] agent_id �
   assert_state PENDING_GATE 0 a06-pending
   assert_state DEBT 1 a06-debt-kept
   assert_state TASK_PATH "$folder" a06-task-path
-  assert_stderr_match "$RW_RESET_MSG" a06-reset-msg
+  rw_assert_register_notice a06-reset-msg   # U5: 안내는 stdout JSON
 }
 
 test_rw_a07_main_write_with_empty_agent_id_resets() { # [1 회귀] agent_id "" = 메인
@@ -195,7 +208,7 @@ test_rw_a07_main_write_with_empty_agent_id_resets() { # [1 회귀] agent_id "" =
   assert_state MODE UNSET a07-mode
   assert_state SPEC 0 a07-spec
   assert_state TASK_PATH "$folder" a07-task-path
-  assert_stderr_match "$RW_RESET_MSG" a07-reset-msg
+  rw_assert_register_notice a07-reset-msg   # U5: 안내는 stdout JSON
 }
 
 test_rw_a08_main_write_with_null_agent_id_resets() { # [1 회귀] agent_id null = 메인
@@ -207,7 +220,7 @@ test_rw_a08_main_write_with_null_agent_id_resets() { # [1 회귀] agent_id null 
   assert_state MODE UNSET a08-mode
   assert_state SPEC 0 a08-spec
   assert_state TASK_PATH "$folder" a08-task-path
-  assert_stderr_match "$RW_RESET_MSG" a08-reset-msg
+  rw_assert_register_notice a08-reset-msg   # U5: 안내는 stdout JSON
 }
 
 test_rw_a09_worker_write_then_main_write_same_folder_resets() { # [1] 워커가 먼저 쓴 폴더를 메인이 쓰면 그때 리셋(워커가 TASK_PATH 를 몰래 옮기지 않았다)
@@ -221,12 +234,14 @@ test_rw_a09_worker_write_then_main_write_same_folder_resets() { # [1] 워커가 
   assert_state MODE UNSET a09-main-reset-mode
   assert_state SPEC 0 a09-main-reset-spec
   assert_state TASK_PATH "$folder" a09-main-task-path
-  assert_stderr_match "$RW_RESET_MSG" a09-main-reset-msg
+  rw_assert_register_notice a09-main-reset-msg   # U5: 안내는 stdout JSON
   rw_assert_sidecar a09-sidecar "$folder"
 }
 
-test_rw_a10_main_reset_output_same_as_legacy() { # [1 · 2 회귀] 메인의 새 폴더 Write 는 종전과 종료 코드 · stdout · stderr · 상태 바이트가 같다
-  local prev folder capture="$SANDBOX/rw-capture" part side input
+test_rw_a10_main_reset_output_same_as_legacy() { # [1 · 2 회귀 · U5 3.1 · 4.2] 메인의 새 폴더 Write: 종료 코드는 종전과 같고, 상태 = 종전 리셋 결과의 줄 + 앞 작업 보관 줄 하나(줄 집합), stdout = 등록 안내 JSON, stderr 에 종전 안내 없음
+  #   U5 전에는 종전과 stdout · stderr · 상태 바이트가 같아야 했다. U5 는 의도적으로 바꾼다 — 앞 작업은 PARKED 줄로 보관(3.1),
+  #   안내는 stdout JSON(4.2). 그 밖의 키 값(MODE=UNSET · SPEC=0 · PENDING_GATE=0 · DEBT · TASK_PATH)은 종전과 같다.
+  local prev folder capture="$SANDBOX/rw-capture" side input
   rw_legacy_init
   prev=$(rw_folder "$REPO" prev); folder=$(rw_folder "$REPO" main-legacy)
   for input in "$folder/log.md" "$folder/requirement-spec.md"; do
@@ -236,11 +251,13 @@ test_rw_a10_main_reset_output_same_as_legacy() { # [1 · 2 회귀] 메인의 새
       else rw_run "$HOOKS_DIR/task-mode-guard.sh" "$(rw_json Write "$input")" "$side"; fi
       printf '%s\n' "$HOOK_EXIT" > "$capture/$side.exit"; cp "$STATE" "$capture/$side.state"
     done
-    for part in exit out err state; do
-      cmp -s "$capture/legacy.$part" "$capture/new.$part" || {
-        echo "  [dbg] $input $part legacy=$(head -c 200 "$capture/legacy.$part" | tr '\n' '~') new=$(head -c 200 "$capture/new.$part" | tr '\n' '~')"
-        fail "a10-same-$part"; }
-    done
+    cmp -s "$capture/legacy.exit" "$capture/new.exit" || fail a10-same-exit
+    { cat "$capture/legacy.state"; printf 'PARKED=1 auto 0 %s\n' "$prev"; } | LC_ALL=C sort > "$capture/want.sorted"
+    LC_ALL=C sort "$capture/new.state" > "$capture/new.sorted"
+    cmp -s "$capture/want.sorted" "$capture/new.sorted" || {
+      echo "  [dbg] $input want=$(tr '\n' '~' < "$capture/want.sorted" | head -c 300) new=$(tr '\n' '~' < "$capture/new.sorted" | head -c 300)"; fail a10-state-lines; }
+    [ "$(head -1 "$capture/new.state")" = "SCHEMA=5" ] || fail a10-state-line1
+    rw_assert_register_notice a10-notice
     rw_assert_sidecar a10-sidecar "$folder"
   done
 }
@@ -273,7 +290,7 @@ test_rw_b01_main_log_write_creates_sidecar_with_one_line() { # [2] 사이드카�
   assert_exit 0 b01-exit
   rw_assert_sidecar b01 "$folder"
   assert_state TASK_PATH "$folder" b01-task-path
-  assert_stderr_match "$RW_RESET_MSG" b01-reset-msg
+  rw_assert_register_notice b01-reset-msg   # U5: 안내는 stdout JSON
 }
 
 test_rw_b02_main_spec_write_creates_sidecar() { # [2] requirement-spec.md 의 Write 도 같은 줄을 더한다
@@ -296,7 +313,7 @@ test_rw_b03_log_then_spec_in_same_folder_adds_one_line() { # [2] 같은 폴더�
   rw_assert_sidecar b03 "$folder"
 }
 
-test_rw_b04_three_folders_in_order_add_three_lines() { # [2] 폴더 셋을 차례로 → 세 줄 · 쓴 차례대로 · 앞 폴더로 돌아가도 늘지 않는다
+test_rw_b04_three_folders_in_order_add_three_lines() { # [2 · U5] 폴더 셋을 차례로 → 세 줄 · 쓴 차례대로 · 앞 폴더로 돌아가도 늘지 않는다(보관된 폴더 Write = 상태 무변경)
   local prev f1 f2 f3
   prev=$(rw_folder "$REPO" prev)
   f1=$(rw_folder "$REPO" one); f2=$(rw_folder "$REPO" two); f3=$(rw_folder "$REPO" three)
@@ -307,7 +324,8 @@ test_rw_b04_three_folders_in_order_add_three_lines() { # [2] 폴더 셋을 차�
   rw_tmg Write "$f1/log.md"
   assert_exit 0 b04-exit
   rw_assert_sidecar b04 "$f1" "$f2" "$f3"
-  assert_state TASK_PATH "$f1" b04-task-path
+  # U5(설계 3.1 · 10.1 2): 보관된 작업 f1 에 다시 Write 하면 상태 무변경 — 지금 작업은 f3 그대로(전환은 task-switch 로만)
+  assert_state TASK_PATH "$f3" b04-task-path
 }
 
 test_rw_b05_reentry_with_same_task_path_still_lists_folder() { # [2] TASK_PATH 가 이미 그 폴더(리셋 없음)여도 목록에 오른다 · 상태는 그대로
@@ -318,6 +336,7 @@ test_rw_b05_reentry_with_same_task_path_still_lists_folder() { # [2] TASK_PATH �
   assert_exit 0 b05-exit
   rw_assert_state_bytes_same "$SANDBOX/before" b05-state-same
   assert_stderr_no_match "$RW_RESET_MSG" b05-no-reset-msg
+  rw_assert_no_stdout b05-no-stdout-notice   # U5: 안내가 stdout JSON 으로 옮겨도 워커·재진입은 조용하다
   rw_assert_sidecar b05 "$folder"
 }
 
@@ -425,7 +444,7 @@ test_rw_b14_symlink_sidecar_is_not_followed() { # [2] 사이드카가 심링크�
   [ "$(printf '%s\n' "$HOOK_STDERR" | grep -cE 'req-check-paths|사이드카')" = 1 ] || fail b14-warning-one-line
   assert_state MODE UNSET b14-reset-mode
   assert_state TASK_PATH "$folder" b14-reset-task-path
-  assert_stderr_match "$RW_RESET_MSG" b14-reset-msg
+  rw_assert_register_notice b14-reset-msg   # U5: 안내는 stdout JSON
 }
 
 test_rw_b15_dangling_symlink_sidecar_is_not_created_through() { # [2] 끊긴 심링크도 그 너머에 파일을 만들지 않는다
@@ -452,7 +471,7 @@ test_rw_b16_directory_sidecar_is_not_written() { # [2] 사이드카 자리가 �
   [ -z "$(ls -A "$sc")" ] || fail b16-nothing-inside
   assert_stderr_match 'req-check-paths|사이드카' b16-warning
   assert_state MODE UNSET b16-reset-mode
-  assert_stderr_match "$RW_RESET_MSG" b16-reset-msg
+  rw_assert_register_notice b16-reset-msg   # U5: 안내는 stdout JSON
 }
 
 test_rw_b17_unreadable_sidecar_is_not_clobbered() { # [2] 읽을 수 없는 기존 사이드카 — 기존 줄을 잃지 않는다 · 경고 · exit 0
