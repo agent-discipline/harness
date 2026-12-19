@@ -1,0 +1,20 @@
+{
+  "target": {"kind": "range", "label": "T01", "title": "review 대기 차단 문구의 끝 문장 고치기"},
+  "base": "a882178",
+  "head": "ded9728",
+  "commits": [
+    "a6ba1c462937dd241ae50116343fe9c5e8829a4d",
+    "ded9728ebd1afb690062af876c31944f244e3bea"
+  ],
+  "merges": {},
+  "records_only": [],
+  "summary": [
+    "review 방식에서 닫은 task를 아직 함께 읽지 않아 L1 쓰기가 막힐 때 뜨는 문구의 끝 문장을, 실제로 다시 대기가 되는 조건에 맞게 고쳤다 — '칸을 고치면' → '칸을 고치거나 줄을 더하거나 빼거나 차례를 바꿔도'.",
+    "그 문장이 stderr에 나오는지 보는 단언 하나를 기존 시험 rv_10에 더하고, 시험 파일 내용이 바뀌어 tests.lock의 해시 한 줄을 다시 만들었다.",
+    "훅의 판정(언제 막나·종료 코드)은 바뀌지 않았다 — 바뀐 줄은 echo 한 줄뿐이다."
+  ],
+  "reading": [
+    "c1 — hooks/gate-guard.sh의 review_gate 함수 전체를 보고, 바뀐 echo 한 줄을 읽는다.",
+    "c2 — hooks/tests/cases/review-mode.sh의 test_rv_10에 더한 단언 한 줄, 그다음 hooks/tests/tests.lock의 해시 한 줄."
+  ]
+}
