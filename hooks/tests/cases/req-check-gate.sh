@@ -197,6 +197,7 @@ rg_legacy_init() { # fixture 사본 → $RG_LEGACY_DIR (SCRIPT_DIR 기준 state-
     cp "$RG_LEGACY_SOURCE/$name" "$RG_LEGACY_DIR/$name"
   done
   legacy_schema_bump "$RG_LEGACY_DIR/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절)
+  legacy_review_wording "$RG_LEGACY_DIR"   # review 방식이 의도해서 바꾼 안내 문구(2택 → 3택 등)만 사본에 건다
 }
 # 같은 시나리오를 기준 훅과 새 훅으로 각각 비운 상태 디렉토리에서 돌려, 종료 코드 · stdout · stderr · 상태파일 바이트를 견준다.
 #   시나리오 = rg_prepare 의 이름(상태 · 사이드카 · log · RG_JSON 을 세운다).

@@ -16,7 +16,7 @@ v4(2026-07-21)는 "덜어낼수록 남은 규칙이 더 잘 지켜진다(주의 
        │
        ├ [인터뷰] 새 작업 폴더에 log.md 생성(Write 도구로) → 전수 질문(많아도 좋다) → 사용자 전부 응답 → requirement-spec.md
        │          필수 6칸(목표·불변식·기준소스·금지영역·검증법·stakes) — 빈 칸이면 아직 L0
-       ├ [게이트] 사용자 합의 → SPEC=1 → 자율성 2택: auto(기본) / lazy(매 diff 이해 게이트)
+       ├ [게이트] 사용자 합의 → SPEC=1 → 자율성 3택: auto(기본) / lazy(매 diff 이해 게이트) / review(task마다 함께 읽기)
        │          gate-guard 가 SPEC=0·MODE=UNSET 의 L1 쓰기를 차단해 강제
        │          긴급 수정(유일 예외): log.md 생성 → 긴급 확인 → emergency (DEBT=1 빚, 스모크만 즉시)
        └ [구현] → [검증] → [기록]
@@ -36,7 +36,7 @@ v4(2026-07-21)는 "덜어낼수록 남은 규칙이 더 잘 지켜진다(주의 
 4. **정책은 남기고 보상은 버린다.** 사용자 권한·책임 경계(승인 게이트·기준소스·금지영역)는 모델 무관 유지. 모델이 이미 잘하는 것의 재서술과 예측형 의무(14차원 전수 트리아지 — 날조 유발 실측)는 제거. 규칙 증감은 측정(`measurement-log`) 근거로만.
 5. **절단은 구조로.** 생성≠검증(테스트 설계는 spec에서 출발, 리뷰는 독립 컨텍스트 + 독립 모델 codex)을 산문이 아니라 서브에이전트 격리로 집행한다. 메인 = PM(인터뷰·명세·분해·브리핑·리뷰 지적 판정·종합·워커 결과 회수 소유 — 리뷰어가 아니다), 워커 = 탐색·구현·테스트 설계·리뷰·완료 문서. stakes 중간·높음에서는 메인이 L1(실행물·정책 파일)을 직접 쓰지 않는다(예외와 회수 규칙은 core §5).
 6. **문서는 재독될 때만 존재한다.** 작업 폴더 산출물은 **requirement-spec.md**(합의 계약 — 재독됨) + **log.md**(라이브 타임라인 + 리뷰 ledger + 생략한 검증 빚 + 완료 요약 — 재독됨) 2파일. 불안함의 정당한 해소처는 문서가 아니라 검증이다.
-7. **자율성은 1축이다.** `auto`(명세 합의 후 자율 실행 — 검증은 stakes 비례로 그대로) / `lazy`(매 diff 사용자 주관식 이해 게이트 + 독립 판정 워커 — 학습·OSS 기여용). 리팩토링 고정 순서는 모드가 아니라 JIT 절차 지식(`playbooks/refactoring.md`), 긴급 속도 경로는 모드가 아니라 빚 규칙(DEBT 상태 + 해소 전 완료 선언 금지)이다.
+7. **자율성은 1축이다.** `auto`(명세 합의 후 자율 실행 — 검증은 stakes 비례로 그대로) / `lazy`(매 diff 사용자 주관식 이해 게이트 + 독립 판정 워커 — 학습·OSS 기여용) / `review`(구현은 auto와 같고, task를 닫을 때마다 그 변경을 사용자와 함께 읽어야 다음 구현 — 아래 "함께 읽는 리뷰 · review 방식" 절). 리팩토링 고정 순서는 모드가 아니라 JIT 절차 지식(`playbooks/refactoring.md`), 긴급 속도 경로는 모드가 아니라 빚 규칙(DEBT 상태 + 해소 전 완료 선언 금지)이다.
 
 ---
 
@@ -164,6 +164,7 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
 │   ├── testing.md             #   테스트를 어디에 쓰나 · 지키는 줄을 고장 내 실패를 본다
 │   ├── reading-test.md        #   규칙 문서를 고친 뒤의 읽기 시험 — 바뀌어야 할 사례와 건드리면 안 되는 사례, 고치기 전 문서와의 비교
 │   ├── implementation-lazymode.md  # lazy: 매 diff 주관식 이해 게이트 + 판정 워커
+│   ├── review-with-user.md    #   함께 읽는 리뷰 — PR·커밋 범위를 페이지와 대화로 한 덩어리씩 빠짐없이 · review 방식의 task 경계와 통과 기준
 │   ├── open-source.md         #   외부 OSS 기여 절차
 │   ├── design-taste.md        #   설계 취향 카탈로그 (리뷰 렌즈·그룹핑 대화)
 │   ├── issue-archive.md       #   사이클 마감 — log의 CS 이슈를 study-note issue/로 추상화 아카이브(append-only·카드별 커밋)
@@ -173,15 +174,17 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
 │   ├── log.md                 #   ★ 라이브 타임라인 + 리뷰 ledger + 생략한 검증(빚 정본) + 완료 요약
 │   ├── measurement-log.md     #   측정 로그 최초 생성용
 │   └── next.md                #   프로젝트 docs/plans/NEXT.md — 검증 완료 후 다음 작업 전망(문제·방법론·대처·우선순위)
+├── tools/
+│   └── review-page/           #   함께 읽는 리뷰 페이지 도구 — build_review_page.py(python3 표준 라이브러리 · 빠짐없음 검사) · review_page.css (v4.14, deploy 대상 → ~/.claude/tools/)
 ├── agents/
 │   └── explorer.md            #   탐색 전담 서브에이전트(Sonnet·Read/Grep/Glob만) — core §5 탐색 위임 (v4.3, deploy 대상 — ~/.claude/agents 는 repo가 정본)
 ├── hooks/                     # 강제 계층 (배포: bash hooks/deploy.sh) — 활성 훅(core §6) = git-guard · codex-scan · gate-guard · session-mode-guard · reinject-mode · task-mode-guard · detect-layer · capture-decision · reread-track 아홉(등록은 `~/.claude/settings.json` — 배포 제외, 아래 "설치" 절). 나머지는 라이브러리(state-lib) · CLI(set-state) · 배포(deploy.sh) · 테스트(tests/)
-│   ├── gate-guard.sh          #   L0/L1 판별(C1·C2) + SPEC→MODE 게이트 + lazy per-diff 차단 + 고정 지시 파일 쓰기 ask + 메인의 L1 직접 쓰기에 작업 폴더당 1회 알림(차단 아님) + 요구 대조 표의 `닫음` 빈 칸 · 판정 불가면 L1 쓰기 차단(메인·워커 · 긴급은 알림만) · Bash: 상태 파일 쓰기 꼴 차단 · 워커의 set-state 기록 명령 차단 · 메인의 `task-switch`와 하위 명령을 글자로 읽을 수 없는 set-state 명령에 승인 창(ask) · 보관한 작업이 있을 때 워커의 L1 쓰기에 "지금 작업의 합의로 판정됐다" 알림(차단 아님)
-│   ├── state-lib.sh           #   상태 SCHEMA=5 (맨 위 MODE·SPEC·PENDING_GATE·TASK_PATH = 지금 작업 · `PARKED=` 줄 = 보관한 작업 · DEBT = 세션 공통) — 작업 등록·전환·지우기·clear 함수 · flock 원자쓰기·quarantine(옛 파일의 `DEBT=1`만 옮김) · 경로 해소(조상 앵커→git 워크트리 루트→cwd) · 자기무시 .gitignore 보장(rc 0/1/2/3)
-│   ├── set-state.sh           #   상태 기록 유일 경로 CLI (mode | spec-approved | emergency | debt-clear | gate-pass | task-switch <폴더> | task-close <폴더> | tasks — 기록은 메인만)
+│   ├── gate-guard.sh          #   L0/L1 판별(C1·C2) + SPEC→MODE 게이트 + lazy per-diff 차단 + 고정 지시 파일 쓰기 ask + 메인의 L1 직접 쓰기에 작업 폴더당 1회 알림(차단 아님) + 요구 대조 표의 `닫음` 빈 칸 · 판정 불가면 L1 쓰기 차단(메인·워커 · 긴급은 알림만) · Bash: 상태 파일 쓰기 꼴 차단 · 워커의 set-state 기록 명령 차단 · 메인의 `task-switch`와 하위 명령을 글자로 읽을 수 없는 set-state 명령에 승인 창(ask) · 보관한 작업이 있을 때 워커의 L1 쓰기에 "지금 작업의 합의로 판정됐다" 알림(차단 아님) · review 방식: 닫은 task를 함께 읽고 통과하기 전 · 표에 `열림` 줄이 없을 때 · 표·log 파일이 없거나 판정할 수 없을 때 L1 쓰기 차단(메인·워커) · Bash: 워커의 `review-pass`·`mode review` 차단, 메인의 `review-pass`에 승인 창(ask)
+│   ├── state-lib.sh           #   상태 SCHEMA=5 (맨 위 MODE·SPEC·PENDING_GATE·TASK_PATH = 지금 작업 · `PARKED=` 줄 = 보관한 작업 · DEBT = 세션 공통) — 작업 등록·전환·지우기·clear 함수 · flock 원자쓰기·quarantine(옛 파일의 `DEBT=1`만 옮김) · 경로 해소(조상 앵커→git 워크트리 루트→cwd) · 자기무시 .gitignore 보장(rc 0/1/2/3) · MODE `review`(보관 줄 포함) · `REVIEWED=<지문> <폴더>` 통과 줄 · 요구 대조 표에서 task 줄 뽑기·지문·함께 읽기 대기 판정
+│   ├── set-state.sh           #   상태 기록 유일 경로 CLI (mode <auto|lazy|review> | spec-approved | emergency | debt-clear | gate-pass | task-switch <폴더> | task-close <폴더> | review-pass <task> | tasks — 기록은 메인만)
 │   ├── task-mode-guard.sh     #   메인의 새 작업 폴더(spec·log Write) → 작업 등록(그 폴더가 지금 작업, SPEC=0·MODE=UNSET 부터 · 앞 작업은 보관 줄로) · 보관된 폴더에 Write 는 무변경 · 워커(agent_id)의 Write 는 무시 · 그 폴더를 요구 대조 사이드카(<sid>.req-check-paths)에 (DEBT 는 유지 — 크로스-태스크 빚)
 │   ├── session-mode-guard.sh  #   SessionStart 상태 시드·복구·quarantine · clear 는 보관한 작업도 지움 · 압축 시각(.compact) 기록 · 고정 지시
-│   ├── reinject-mode.sh       #   매 턴 모드·빚(DEBT)·`[작업]` 줄(지금 작업과 보관한 작업)·압축 뒤 미독·요구 대조(위반·판정 불가·열린 빈 칸)·고정 지시(~/.claude/standing-instructions.md) 재주입
+│   ├── reinject-mode.sh       #   매 턴 모드·빚(DEBT)·`[작업]` 줄(지금 작업과 보관한 작업)·`[리뷰]` 줄(review 방식의 함께 읽기 대기·열림 줄 없음·판정 불가)·압축 뒤 미독·요구 대조(위반·판정 불가·열린 빈 칸)·고정 지시(~/.claude/standing-instructions.md) 재주입
 │   ├── git-guard.sh           #   push 네이티브 승인(ask) 위임 + 커밋/gh 발행 attribution 하드 차단
 │   ├── codex-scan.sh          #   codex 호출 명령의 시크릿 backstop
 │   ├── detect-layer.sh        #   관측 전용 이벤트 사이드카(세션별 `<sid>.events` — InstructionsLoaded·ConfigChange·SubagentStop)
@@ -225,6 +228,27 @@ v4.8은 구현 주체를 core §5에 정했다. stakes 중간·높음의 L1(실�
   - 기록 명령(`spec-approved` 등)과 새 작업 등록이 동시에 돌면 합의가 새 작업에 적힐 수 있다 — 한 턴에 나란히 부르지 않는다.
   - 배포하면 살아 있는 세션의 상태 파일(옛 SCHEMA)이 격리되어 합의를 다시 묻는다(`DEBT=1`은 새 파일로 옮겨진다).
 
+### 함께 읽는 리뷰 · review 방식 (v4.14)
+
+- **무엇을 하나**: 자율 실행으로 만든 코드를 사람이 빠짐없이 읽고 넘어가게 한다. 이미 올라온 PR(이나 커밋 범위)을 함께 읽는 절차와, 그 절차를 task 경계에 거는 세 번째 진행 방식 `review`가 있다. 절차는 `playbooks/review-with-user.md` 한 곳에 있다.
+  - **페이지 도구**(`tools/review-page/build_review_page.py`): 커밋 → 파일 → 코드 덩어리 꼴의 HTML 페이지를 만든다. 범위의 커밋이 빠짐없는지(첫 부모 사슬과 `base..head` 전체 집합), 커밋마다 더하거나 지운 줄이 모두 덩어리에 실렸는지와 diff로 다시 짠 파일이 git 원문과 같은지, 합침 커밋의 결과가 git의 자동 합침 결과와 같은지(충돌을 손으로 풀었거나 한쪽을 통째로 고른 합침, 부모가 셋 이상인 합침은 실패 — 저장소의 git 속성·merge 설정에 좌우되지 않아 커스텀 merge 드라이버로 한쪽을 버린 합침도 실패), 기록 커밋(파일 목록만 보이는 커밋 — 작업 기록 파일과 작업 폴더의 `review/` 아래 페이지만 바꾼 커밋)이 그 파일만 바꿨는지, 페이지에 표가 없는지를 검사하고, 하나라도 걸리면 페이지를 하나도 쓰지 않고 실패한다(종료 0 통과 · 1 검사 실패 · 2 사용법). 바이너리는 NUL 바이트가 있는 파일뿐이다(파일 내용으로 정한다) — git 속성으로 바이너리로 돌린 글 파일도 줄을 모두 실어야 하고, NUL 없이 UTF-8로 풀리지 않는 파일은 조용히 바꾸지 않고 실패한다. 바이너리로 처리한 파일(줄이 페이지에 실리지 않는다)은 수와 경로를 실행 결과와 목차에 적는다 — 메인이 정말 바이너리인지 확인해 사용자에게 알린다(playbook 규칙 10). 실패했을 때의 나가는 길은 playbook 규칙 3(합침)·7(UTF-8)에 있다. 보이지 않는 글자(방향 제어·영폭·제어 문자)는 코드 줄·경로·커밋 제목·설명 글 어디서든 `U+XXXX` 표지로 보인다. `ONLY=1,2`를 앞에 붙이면 그 장만 `<페이지 폴더>/check/`에 확인용으로 만든다.
+  - **review 방식**: 구현은 auto와 같다. 지금 작업 log의 요구 대조 표에서 한 task의 줄이 모두 `닫음`이 되면, 그 줄들의 글자로 만든 지문의 통과 줄(`REVIEWED=<지문> <작업 폴더>`)이 상태 파일에 생기기 전까지 gate-guard가 L1 쓰기를 막는다(메인·워커). 표에 `열림` 줄이 하나도 없을 때, log 파일·표지가 없을 때, 표를 판정할 수 없을 때도 막는다. 통과 뒤 그 task의 칸(상태 칸 제외)을 고치거나 줄을 더하거나 빼거나 차례를 바꾸면 지문이 바뀌어, 그 task의 줄이 모두 `닫음`이 되는 순간 다시 대기가 된다. 상태 SCHEMA는 5 그대로다(`MODE`와 보관 줄이 `review`를 받게 넓히기만 했다).
+- **명령**: `python3 ~/.claude/tools/review-page/build_review_page.py <대상 저장소> <페이지 폴더>`(입력 `<페이지 폴더>/data/review.json` + `c<N>.json`). `set-state.sh mode review` — 방식 고르기(SPEC=1 뒤). `set-state.sh review-pass <task>` — 함께 읽기 통과 기록(메인만 — 워커가 부르면 gate-guard가 막고, 메인에게는 승인 창). `set-state.sh tasks` — review 작업이면 끝에 대기·열림 줄 없음·판정 불가를 한 줄로. review 작업이 대기·판정 불가·표 없음이면 `task-switch`·`task-close`·`mode`를 거부하고, `emergency`는 지금 작업이 review인 동안 대기와 상관없이 늘 거부한다 — 긴급은 새 작업 폴더에 log.md를 Write해 그 폴더를 지금 작업으로 만든 뒤(review 작업은 보관된다) 거기서 부른다. 매 턴 재주입에 `[리뷰]` 줄.
+- **한계**:
+  - 대기는 task마다 판정한다 — 한 task의 줄이 모두 `닫음`이고 통과 기록이 없으면 다른 task의 `열림` 줄이 있어도 L1 쓰기가 막힌다. `열림` 줄 때문에 지나가는 것은 둘뿐이다: ① 끝난 task 자신의 줄을 닫지 않고 열어 둔 경우 ② 통과 뒤 "열림 줄 없음" 규칙이 잡지 못하는 경우(넘긴 줄이나 미리 옮긴 다른 task의 줄이 열려 있으면, 지금 쓰는 코드가 그 task의 것이 아니어도 지나간다). 마감 문서(L0)·커밋·push(Bash)는 대기 중에도 막지 않는다 — 재주입 `[리뷰]` 줄과 절차 규칙(통과 전 "작업 완료" 선언 금지)으로 지킨다.
+  - clear 뒤에는 방식이 UNSET으로 돌아가, 다시 합의하며 review 대신 auto를 골라도 훅은 앞서 review였음을 모른다 — clear는 사용자 조작이고 방식 선택은 사용자 지시라는 절차 규칙이다.
+  - 새 작업 폴더로 갈아타 그쪽 합의로 코드를 쓰는 것을 막는 것은 절차 규칙이다 — 새 폴더 등록·`spec-approved`·`mode`에는 승인 창이 없다. 대기 중인 review 작업은 보관되어 남고, 돌아오면 다시 막힌다.
+  - 통과는 `review-pass`를 실행하는 순간의 표 글자에 묶인다 — 사용자가 읽은 뒤 칸이 바뀌어도 바뀐 글자로 통과하고, 통과 뒤 칸을 바꿨다가 지난 통과 때 글자로 되돌리면 다시 통과로 센다. 승인 창에서 사용자가 보는 것은 명령 글자뿐이다.
+  - 사용자가 실제로 읽었는지, 명세 7절의 통과 기준을 채웠는지는 훅이 보지 못한다 — `review-pass` 승인 창에서 사용자가 확인한다. 승인 창이 권한 허용 목록·우회 모드에서도 뜨는지는 확인하지 않았다.
+  - 메인의 `review-pass` 승인 창은 명령에 `set-state.sh`가 글자 그대로 있을 때만 뜬다 — 이름을 글롭(`set-stat?.sh`)·변수로 꾸민 꼴은 훅이 못 본다(gate-guard Bash 분기의 단순화). 이름을 글자 그대로 쓰는 것은 절차 규칙이다.
+  - 표의 task · 원문 위치 · 요구 · 만든 곳 칸에 탭이나 제어 문자가 있으면 review 방식만 판정 불가로 막는다(지문을 칸 글자로 만들기 때문 — auto·lazy의 요구 대조는 그대로). 표지 줄을 지우면 요구 대조와 달리 꺼지지 않고 "표 없음"으로 막는다.
+  - 통과 줄은 세션마다다 — 새 세션에서 이어 하면 앞서 통과한 task도 `review-pass`(승인 창)를 다시 거친다. clear·`task-close`는 통과 줄을 지우지 않고, 상태 파일이 격리되면 사라진다.
+  - 페이지가 그 task의 커밋 범위를 덮는지 — 도구는 범위 안을 빠짐없이 보지만 base·head를 맞게 골랐는지는 메인 몫이다. review 방식의 task 도중에 base 브랜치를 합치면 그 범위는 도구가 실패한다(절차 = playbook §1). task의 페이지(`<작업 폴더>/review/…`)는 그 task의 통과 직후 코드 파일과 섞지 않은 커밋으로 싣는다 — 뒤에 읽을 범위에 들어도 기록 커밋으로 파일 목록만 보인다. 코드 파일과 한 커밋에 섞이면 도구가 덩어리를 요구한다. 통과 전 페이지는 커밋되지 않은 채 작업 트리에 있으므로 `git add -A`·`git clean`·`stash -u`에 휩쓸리지 않게 하는 것도 절차 규칙이다(절차 = playbook 규칙 5).
+  - auto·lazy에서도 바뀐 동작 둘: ① 배포본 `~/.claude/tools/**` 쓰기가 배포 경로로 L1 판정을 받는다 ② Bash 명령에 `set-state.sh` 이름과 `review-pass` 낱말이 함께 있으면 검색 명령이어도 워커는 막히고(같은 줄일 때 — v4.13의 기록 하위 명령 낱말과 같은 종류) 메인은 승인 창이 뜬다.
+  - 옛 훅으로 되돌리면 `MODE=review`이거나 보관 줄에 `review`가 있는 상태 파일은 격리된다(`DEBT=1`은 옮겨진다). `~/.claude/tools`는 이 배포에서 처음 생기므로 직전 백업에 없다 — 손으로 되돌릴 때는 지운다.
+  - 페이지 도구는 python3 3.9 이상이 있어야 돈다(표준 라이브러리만). 훅은 python3 없이도 돈다.
+- 근거 · 설계: `docs/plans/2026-12-19/review-with-user/`(명세 · `design.md` · log) · 앞선 단계 `docs/plans/2026-12-18/reading-review/` · 시험 `hooks/tests/cases/review-page.sh`(도구).
+
 ## 검증 강도 (stakes 비례 — core §4)
 
 | stakes | 외부 검색 | 리뷰 | 테스트 설계 |
@@ -243,11 +267,14 @@ bash hooks/deploy.sh             # ~/.claude 로 배포 (백업 + 원자 교체 
 bash hooks/tests/run.sh          # 훅 테스트
 ```
 
+- 함께 읽는 리뷰의 페이지 도구(`tools/review-page/`)는 python3 3.9 이상이 있어야 돈다(표준 라이브러리만 — 훅은 python3 없이도 돈다).
+
 - 글로벌 `~/.claude/CLAUDE.md`(부트스트랩)가 core.md 를 import 한다 — 이 repo 로컬 CLAUDE.md 는 포인터만(이중 주입 방지, 상세: CLAUDE.md 헤더).
 - 훅 등록(`~/.claude/settings.json`)과 글로벌 CLAUDE.md 는 배포 제외(역할 분기) — 수동 관리.
 
 ## 이력
 
+- **v4.14 (2026-12-19)**: 함께 읽는 리뷰와 진행 방식 `review` — 새 `playbooks/review-with-user.md`(PR·커밋 범위를 페이지와 대화로 한 덩어리씩 빠짐없이 읽는 절차 · review 방식의 task 경계 · 통과 기준 둘 · 훅이 보는 것과 못 보는 것) · 페이지 도구 `tools/review-page/`(python3, 빠짐없음 검사 — deploy 대상) · 훅: `MODE=review`(SCHEMA 5 그대로) · 닫은 task의 함께 읽기 전 L1 차단 · `set-state.sh review-pass <task>`(메인 승인 창 · 워커 차단) · 재주입 `[리뷰]` 줄 · core §1 자율성 3택과 §8 표의 줄(리팩토링 고정 순서의 괄호는 `refactoring.md`로, lazy 줄의 문서 이름은 §8 표로 — core 15,357 → 15,402자) · lazymode 3택 · `task-units.md` §3 흐름 · 명세 템플릿 7절 review 줄과 통과 기준 · log 템플릿 요구 대조 설명 · 위 "함께 읽는 리뷰 · review 방식" 절
 - **v4.13 (2026-12-18)**: 작업 폴더마다 게이트 상태 — 상태 SCHEMA=5(지금 작업은 맨 위 키, 다른 작업은 `PARKED` 줄, `DEBT`는 세션 공통) · 새 작업 폴더 Write = 등록 · `set-state.sh` `task-switch`(메인 승인 창)·`task-close`·`tasks` · 재주입 `[작업]` 줄 · 워커의 상태 기록 명령 차단 · core §1 "리셋" → "등록"과 재합의 한계 문장 · `work-records.md` "작업 경계"(규칙 29~35)와 log 타임라인을 제목 줄 + 불릿으로(규칙 11 · `templates/log.md`) · 위 "작업 폴더마다 게이트 상태" 절(core 15,216 → 15,356자)
 - **v4.12 (2026-12-17)**: 바뀌지 않은 함수에 호출자를 더한 변경의 리뷰 범위 — `review.md` ⓪ packet grep에 새로 부르는 기존 함수(이 저장소에 정의된 것)와 ⓪′ "금지영역은 고치지 않는 곳이지 읽지 않는 곳이 아니다"(리뷰어 프롬프트에 — 명세가 읽기까지 막았거나 미러에 없는 곳은 빼고) · `review-lenses.md` 동시성 렌즈에 한 프로그램 안의 비동기. 구현 쪽(`build-less.md`)은 넣지 않음(다음 작업 후보). 리뷰는 3루프 상한에서 `review unresolved` → 사용자 결정으로 루프 4~6. 근거: 다른 저장소의 실측 2건(재시도 대기열과 새 진입점의 겹침을 리뷰가 놓침). 명세·기록: `docs/plans/2026-12-17/review-scope-unchanged-callee/`
 - **v4.11 (2026-12-04)**: 설계 의사결정 문서를 뺌 — `playbooks/decisions/` 여섯(분기표 다섯과 길목 `ROUTING.md`(전환 기준 포함))과 그것을 가리키던 문장 · core §4 덜 만드는 순서 ⑤의 전환 기준 가리킴과 §8 표의 줄(core 15,370 → 15,216자) · 명세 템플릿 2절의 호출과 메시지의 등급 표와 7절의 "새 의존성·새 기술을 더할 때". 가리킴만이 아니라 규칙이던 것도 함께 뺐다 — 명세 7절의 맡김 선택(그때마다 묻는다 / 라이브러리는 알아서 정하고 기록한다, 운영 기술은 묻는다 / 알아서 정하고 기록한다)과 그것에 딸린 것(`task-units.md` §4의 맡긴 결정 예외, §5의 로컬 실험 프로젝트 예외, 새로 들인 기술의 설명 문서, 새 배포물을 묻는 것). 이제 새 의존성·새 기술은 그때마다 묻는다(core ⑤ "들일지는 구현 중에 생겨도 멈추고 사용자에게 묻는다(AskUserQuestion — 선택지와 자유 서술)"). 내용은 하네스 밖의 학습 노트로 옮겼고, 설계의 방향은 core §1의 인터뷰(객관식 선택지와 자유 서술)에서 받는 원래 방식으로 돌아간다. 명세·근거: `docs/plans/2026-12-04/decisions-to-study-note/`

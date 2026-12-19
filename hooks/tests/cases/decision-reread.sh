@@ -101,6 +101,7 @@ dr_legacy_init() { # fixture 사본 → $SANDBOX/legacy (SCRIPT_DIR 기준 state
   _O="$DR_MSG_OLD_1" _N="$DR_MSG_NEW_1" awk '$0 == ENVIRON["_O"] { print ENVIRON["_N"]; next } { print }' \
     "$LEG/session-mode-guard.sh" > "$LEG/smg.tmp" && mv "$LEG/smg.tmp" "$LEG/session-mode-guard.sh"
   grep -qxF -- "$DR_MSG_NEW_1" "$LEG/session-mode-guard.sh" || fail legacy-msg-line-not-patched
+  legacy_review_wording "$LEG"   # review 방식이 의도해서 바꾼 안내 문구(2택 → 3택)만 사본에 건다
 }
 DR_MSG_OLD_1='  ① 전수 인터뷰 → requirement-spec.md(필수 6칸 — 빈 칸 금지) 작성 → 사용자 합의'
 DR_MSG_NEW_1='  ① 새 작업 폴더에 log.md 생성(Write 도구로) → 전수 인터뷰 → requirement-spec.md(필수 6칸 — 빈 칸 금지) 작성 → 사용자 합의'

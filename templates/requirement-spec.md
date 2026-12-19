@@ -57,6 +57,8 @@
 
 - [ ] auto (기본 권장 — 합의 후 Claude 자율 실행)
 - [ ] lazy (매 diff 이해 게이트 — 학습·OSS 기여)
+- [ ] review (task 마다 함께 읽기 — `playbooks/review-with-user.md`)
+  - 통과 기준: [ ] "다음"이라고 하면 통과 / [ ] 변경을 본인 말로 설명 → 메인이 실코드와 맞춰 본 뒤 통과
 
 **커밋과 push의 허가 범위** (합의 때 함께 고른다 — `playbooks/task-units.md` §5. 강제 push, `main` 직접 push, 삭제는 어느 범위에도 들지 않는다)
 

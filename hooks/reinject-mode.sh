@@ -11,6 +11,7 @@
 #   - 긴급 빚(DEBT) 재주입: **모드·리셋 무관** DEBT=1 이면 **매 턴 빚 1줄** (해소 전 완료 선언 금지·차기 L1 빚 우선).
 #     빚 정본은 log.md '생략한 검증' — 훅은 재주입만, DEBT 토글은 set-state debt-clear(사용자 확인 후)만.
 #   - 요구 대조(v4.10): 읽는 log 의 표에 위반 · 판정 불가 · 열린 빈 칸이 있으면 종류마다 한 줄(없으면 출력 없음).
+#   - review 방식: 게이트 줄 다음(빚 줄 앞)에, 함께 읽기 판정(state_review_waiting)이 통과(rc 0)가 아니면 `[리뷰]` 한 줄.
 #
 # 종료 코드: 0 (stdout이 컨텍스트로 주입됨)
 
@@ -59,10 +60,30 @@ case "$MODE" in
   auto)
     echo "[게이트] MODE=auto (SPEC=${SPEC:-0}). 상태파일: $STATE. 명세 합의 후 자율 실행 — per-diff 게이트 없음. 검증·리뷰는 stakes 비례(자율 ≠ 검증 생략)."
     ;;
+  review)
+    echo "[게이트] MODE=review (SPEC=${SPEC:-0}). 상태파일: $STATE. 구현은 auto 와 같고, task 를 닫을 때마다(요구 대조 표의 그 task 줄이 모두 닫음) 그 변경을 사용자와 함께 읽는다 — 페이지 + 한 덩어리씩 대화, 통과 기준은 명세 7절, 통과는 set-state.sh review-pass <task>(승인 창). (review-with-user.md)"
+    ;;
   *)
     : # UNSET — L1 진입 시 gate-guard가 SPEC→MODE 순서로 질문
     ;;
 esac
+
+# 함께 읽기(review 방식 — 설계 3.7절) — 게이트 줄 바로 뒤 · 빚 줄 앞. 통과(rc 0)면 내지 않는다. auto · lazy · UNSET 은 출력 없음.
+if [ "$MODE" = "review" ]; then
+  RV_RC=0; RV_OUT=$(state_review_waiting "$STATE" "$(state_get "$STATE" TASK_PATH)") || RV_RC=$?
+  RV_SUFFIX="(L1 쓰기·전환·지우기·모드 바꾸기가 막힌다)"
+  case "$RV_RC" in
+    0) ;;
+    4) RV_LIST=""
+       while IFS= read -r RV_T; do [ -z "$RV_T" ] || RV_LIST+="${RV_LIST:+ · }$RV_T"; done <<< "$RV_OUT"
+       echo "[리뷰] 함께 읽기 대기 — $RV_LIST (L1 쓰기가 막힌다 · 통과 전 '작업 완료' 선언·task-switch·task-close·모드 바꾸기 거부)" ;;
+    5) echo "[리뷰] 열림 줄 없음 — 진행 중인 task 가 없어 L1 쓰기가 막힌다(다음 task 의 요구를 표에 옮기거나 고칠 task 를 다시 연다 · 마감 중이면 그대로 둔다)" ;;
+    3) echo "[리뷰] 함께 읽기 판정 불가 — log 파일 없음 $RV_OUT $RV_SUFFIX" ;;
+    2) echo "[리뷰] 함께 읽기 판정 불가 — 요구 대조 표지 없음 $RV_SUFFIX" ;;
+    1) echo "[리뷰] 함께 읽기 판정 불가 — ${RV_OUT%%$'\n'*} $RV_SUFFIX" ;;
+    *) echo "[리뷰] 함께 읽기 판정 불가 — 예상 밖 판정 결과(rc $RV_RC) $RV_SUFFIX" ;;
+  esac
+fi
 
 # 긴급 빚 미해소 표시 — **모드·리셋 무관** DEBT=1 이면 매 턴 1줄 (core v4 §1 — 정본은 log.md '생략한 검증').
 if [ "$DEBT" = "1" ]; then
