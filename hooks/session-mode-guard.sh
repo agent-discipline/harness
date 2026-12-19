@@ -116,7 +116,7 @@ cat <<MSG
 **실행물을 만들거나 바꾸려는 순간(L1)** 게이트가 발동합니다 (core v4 §1):
   ① 새 작업 폴더에 log.md 생성(Write 도구로) → 전수 인터뷰 → requirement-spec.md(필수 6칸 — 빈 칸 금지) 작성 → 사용자 합의
      → bash ~/.claude/hooks/set-state.sh spec-approved .claude/lazymode/$SESSION_ID
-  ② 자율성 2택 질문 — auto(합의 후 자율 실행, 기본 권장) / lazy(매 diff 이해 게이트 — 학습·OSS)
+  ② 자율성 3택 질문 — auto(합의 후 자율 실행, 기본 권장) / lazy(매 diff 이해 게이트 — 학습·OSS) / review(task 마다 함께 읽기)
      → bash ~/.claude/hooks/set-state.sh mode <선택> .claude/lazymode/$SESSION_ID
   긴급 수정(유일 예외): 새 작업 폴더에 log.md 생성 → 사용자 긴급 확인(+불가역 데이터 턱)
      → set-state.sh emergency (스모크 즉시, 생략분은 log.md '생략한 검증' 빚 — 해소 전 완료 선언 금지)

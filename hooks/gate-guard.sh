@@ -5,7 +5,7 @@
 #
 # 정책 (core v4 §1 — 게이트 상태 전이 SPEC→MODE):
 #   상태: <project>/.claude/lazymode/<session_id> — SCHEMA=5 flat KEY=value(state-lib.sh 소유).
-#   키: MODE ∈ {UNSET,auto,lazy} · SPEC(명세 합의) · PENDING_GATE(lazy) · DEBT(긴급 빚) · TASK_PATH.
+#   키: MODE ∈ {UNSET,auto,lazy,review} · SPEC(명세 합의) · PENDING_GATE(lazy) · DEBT(긴급 빚) · TASK_PATH.
 #   - session_id 없음(빈·허용 외 문자 → sanitize 빈 문자열) → inert(exit 0). 롤아웃 안전(fail-open — 세션 식별 불가 시 강제 못 함).
 #   - **L0/L1 분류를 상태검증보다 먼저** 한다: L0(문서 등)는 상태가 손상돼도 상태검증 없이 즉시 통과 —
 #     docs 쓰기가 상태 손상으로 차단되면 안 된다. 상태 파일 확정(부재→시드/손상→격리)은 **L1일 때만**.
@@ -16,11 +16,14 @@
 #     합의 답변을 받으면 `set-state.sh spec-approved` 로 기록. 긴급 수정은 새 작업 폴더에 log.md 생성(리셋 발동) 후
 #     긴급 확인 답변을 받아 `set-state.sh emergency`(MODE=auto·SPEC=1·DEBT=1 원자 기록)로 진입 — 차단 우회 아님.
 #     기록 실패 시 차단 유지(fail-open 금지 — C2 원칙②).
-#   - MODE=UNSET(SPEC=1 이후) → 자율성 2택(auto/lazy) 질문 후 `set-state.sh mode <선택>` 기록.
+#   - MODE=UNSET(SPEC=1 이후) → 자율성 3택(auto/lazy/review) 질문 후 `set-state.sh mode <선택>` 기록.
 #   - MODE=auto → 게이트 없음(명세 합의 후 자율 실행 — 검증·리뷰는 stakes 비례, 자율 ≠ 검증 생략).
 #   - MODE=lazy:
 #       · PostToolUse(Edit|Write) → PENDING_GATE=1 (diff 발생 = 게이트 빚짐)
 #       · PreToolUse(Edit|Write)  → PENDING_GATE=1 이면 차단(직전 diff 게이트 먼저) — 통과 시 `set-state.sh gate-pass`
+#   - MODE=review: auto 와 같은 자율 실행 + task 경계의 함께 읽기 게이트(review_gate — 메인·워커). 지금 작업 log 의 요구 대조 표에서
+#       줄이 모두 닫음인 task 의 지문으로 된 `REVIEWED=` 줄이 상태 파일에 없거나, 표를 판정할 수 없거나, 표가 없거나, 열림 줄이
+#       하나도 없으면 PreToolUse L1 쓰기를 막는다. 통과 기록은 `set-state.sh review-pass <task>`(메인 — 승인 창). PostToolUse 는 아무것도 세우지 않는다.
 #   - 압축 뒤 미독(v4.5): 위 판정을 모두 통과한 PreToolUse L1 쓰기(메인만)를 작업 기록 Read 전까지 차단(reread_gate).
 #   - 요구 대조(v4.10): SPEC/MODE 를 통과한 PreToolUse L1 쓰기(메인·워커)를, 읽는 log 의 요구 대조 표에 닫음 빈 칸이나
 #     판정 불가가 있으면 차단(req_check_gate — DEBT=1 이면 알림만). 표지 없는 log 는 대상 아님.
@@ -30,7 +33,7 @@
 #       상태는 훅(state-lib)이 flock 원자쓰기로 소유 — Claude가 SPEC/MODE/DEBT 를 직접 써서 게이트를
 #       우회하는 것을 차단. Bash 경로는 훅 bash 쓰기와 구분 불가라 소프트 리마인더만(§0.6 FP).
 #   - Bash(상태 검증보다 앞 — 명령 글자만 본다): 상태파일 쓰기 꼴 조각은 set-state 실행 조각이 아니면 차단(exit 2) ·
-#     워커(agent_id 비지 않음)의 set-state 기록 명령 차단(exit 2) · 메인의 task-switch·글자로 읽을 수 없는 set-state
+#     워커(agent_id 비지 않음)의 set-state 기록 명령 차단(exit 2) · 메인의 task-switch·review-pass·글자로 읽을 수 없는 set-state
 #     하위 명령은 승인 창(permissionDecision ask, exit 0).
 #
 # 종료 코드: 0 통과 / 2 차단(PreToolUse)
@@ -112,7 +115,7 @@ is_claude_deploy_path() { # <canonical file> → rc 0/1/2
   case "$rel_lc" in
     core.md|history.md|claude.md) return 0 ;;    # 정책·부트스트랩 (최고 blast radius)
     settings.json|settings.local.json) return 0 ;;  # 훅 등록 — 직접수정 차단
-    hooks/*|playbooks/*|templates/*) return 0 ;;
+    hooks/*|playbooks/*|templates/*|tools/*) return 0 ;;
   esac
   return 1
 }
@@ -225,7 +228,7 @@ BC_LINECONT=$'\\\n'   # 줄 잇기(역슬래시+개행). 패턴을 변수에 담
 # 단순화: 이 분기는 글자 그대로 부르는 것과 값싼 변형만 잡는다 — 이름을 변수·글롭·중괄호·ANSI-C 따옴표로 꾸민 꼴(set-st*.sh · se${x}t-state.sh ·
 #   set-stat$'\x65'.sh)은 잡지 않는다(넓히면 다른 프로젝트의 --set-string · set-stage.sh 같은 명령을 막는다), 그런 꼴이 실제로 쓰이면 막는 쪽을 따로 설계한다.
 BC_NAMERE='(^|[^[:alpha:]])[sS][eE][tT]-[sS][tT][aA][tT][eE]\.[sS][hH]'
-BC_RECWORD='(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|mode([[:space:]].*)?[[:space:]](auto|lazy)([^[:alnum:]_-]|$))'   # 기록 하위 명령 — 이름과 같은 줄 어디든(mode 와 값 사이에 2>&1 등이 끼어도)
+BC_RECWORD='(spec-approved|emergency|debt-clear|gate-pass|task-switch|task-close|review-pass|mode([[:space:]].*)?[[:space:]](auto|lazy|review)([^[:alnum:]_-]|$))'   # 기록 하위 명령 — 이름과 같은 줄 어디든(mode 와 값 사이에 2>&1 등이 끼어도)
 BC_META='[][$`{}*?]'   # 워커: 이름과 한 명령에 있으면 무엇을 부르는지 글자로 알 수 없는 메타
 BC_REDIR='[0-9]*&?[<>]+&?[[:space:]]*[^[:space:];|&<>]+'   # 리디렉션 낱말(2>&1 · </dev/null · > /tmp/o) — 인자가 아니다
 BC_VERBMETA="$BC_NAMERE([[:space:]]*$BC_REDIR)*[[:space:]]+[^[:space:];|&]*$BC_META"   # 메인: 이름 뒤 리디렉션을 건너뛴 첫 인자 낱말의 메타
@@ -295,15 +298,23 @@ if [ "$IS_BASH" = "1" ]; then
   if [ "$B_HAS" = 1 ] && [ -n "$B_AGENT" ]; then
     # ③ 워커 차단(R11 · A2): 이름 그리고 (같은 줄의 기록 낱말 또는 명령 어디든 메타 또는 xargs·eval 낱말). 실행 꼴(env·bash·{ } 등)은 보지 않는다.
     if bc_name_recword "$BC_N" || [[ $BC_N =~ $BC_META ]] || [[ $BC_N =~ $BC_METAWORD ]]; then
-      echo "[gate-guard] 상태 기록은 메인만 — 워커는 set-state.sh 기록 명령(spec-approved·mode·emergency·debt-clear·gate-pass·task-switch·task-close)을 부르지 않는다. 조회는 \`set-state.sh tasks\`(변수 없이). set-state.sh 이름과 기록 하위 명령 낱말이 한 줄에 있거나, 이름과 \`\$\`·백틱·중괄호·글롭·xargs·eval이 한 명령에 있으면 무엇을 부르는지 글자로 알 수 없어 막는다 — 읽기·검색이 목적이면 경로를 글자 그대로 쓰고 변수를 빼거나, 명령을 둘로 나누거나, 검색 패턴을 \`set.state\`처럼 쓴다." >&2
+      echo "[gate-guard] 상태 기록은 메인만 — 워커는 set-state.sh 기록 명령(spec-approved·mode·emergency·debt-clear·gate-pass·task-switch·task-close·review-pass)을 부르지 않는다. 조회는 \`set-state.sh tasks\`(변수 없이). set-state.sh 이름과 기록 하위 명령 낱말이 한 줄에 있거나, 이름과 \`\$\`·백틱·중괄호·글롭·xargs·eval이 한 명령에 있으면 무엇을 부르는지 글자로 알 수 없어 막는다 — 읽기·검색이 목적이면 경로를 글자 그대로 쓰고 변수를 빼거나, 명령을 둘로 나누거나, 검색 패턴을 \`set.state\`처럼 쓴다." >&2
       exit 2
     fi
-  elif [ "$B_HAS" = 1 ] && { case "$BC_N" in *task-switch*) true ;; *) false ;; esac \
+  elif [ "$B_HAS" = 1 ] && { case "$BC_N" in *task-switch*|*review-pass*) true ;; *) false ;; esac \
        || bc_line_match "$BC_VERBMETA" "$BC_N" || bc_line_match "$BC_GLOBAFTER" "$BC_N" || [[ $BC_N =~ $BC_METAWORD ]]; }; then
-    # ④ 메인 전환 승인 창(F2): 이름 그리고 (task-switch 또는 VERBMETA 또는 GLOBAFTER 또는 xargs·eval 낱말).
+    # ④ 메인 전환 승인 창(F2): 이름 그리고 (task-switch 또는 review-pass 또는 VERBMETA 또는 GLOBAFTER 또는 xargs·eval 낱말).
     #   "HAS 그리고 META" 로는 묻지 않는다 — 메인의 실제 기록 꼴은 거의 늘 $ 를 담는다(PATH="$HOME/…"·$S). 하위 명령이
     #   글자 그대로면 set-state 는 그 하위 명령만 돌므로 뒤 인자의 메타는 전환을 만들 수 없다.
+    #   사유: review-pass 만 들고(task-switch 없음) 글자로 읽을 수 있는 명령이면 함께 읽기 통과 사유, 그 밖이면 종전 사유.
     B_REASON="[gate-guard] 지금 작업을 바꾸는 명령이거나, set-state 하위 명령을 글자 그대로 읽을 수 없는 명령 — 바꾼 뒤 메인과 돌고 있는 워커의 L1 쓰기는 그 작업의 합의로 판정된다. 명령: ${B_CMD:0:200}"
+    case "$BC_N" in
+      *task-switch*) ;;
+      *review-pass*)
+        if ! bc_line_match "$BC_VERBMETA" "$BC_N" && ! bc_line_match "$BC_GLOBAFTER" "$BC_N" && ! [[ $BC_N =~ $BC_METAWORD ]]; then
+          B_REASON="[gate-guard] 함께 읽기 통과 기록(review-pass) — 사용자가 이 task 의 변경을 함께 읽고 명세 7절의 통과 기준대로 통과시켰을 때만 허용한다. 명령: ${B_CMD:0:200}"
+        fi ;;
+    esac
     jq -cn --arg r "$B_REASON" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}' \
       2>/dev/null \
@@ -377,7 +388,7 @@ esac
 case "$CFILE" in
   */.claude/lazymode/*)
     if [ "$EVENT" = "PreToolUse" ]; then
-      echo "[gate-guard] 상태파일은 훅 소유(state-lib) — Claude 직접 편집(Edit/Write) 금지. 상태 기록은 사용자 답변 후 'bash ~/.claude/hooks/set-state.sh <명령> .claude/lazymode/$SESSION_ID' 가 유일한 경로입니다(spec-approved | mode <auto|lazy> | emergency | debt-clear | gate-pass)." >&2
+      echo "[gate-guard] 상태파일은 훅 소유(state-lib) — Claude 직접 편집(Edit/Write) 금지. 상태 기록은 사용자 답변 후 'bash ~/.claude/hooks/set-state.sh <명령> .claude/lazymode/$SESSION_ID' 가 유일한 경로입니다(spec-approved | mode <auto|lazy|review> | emergency | debt-clear | gate-pass | review-pass <task>)." >&2
       exit 2
     fi
     echo "[gate-guard] 경고: 상태파일 변경이 PostToolUse까지 도달($CFILE) — Claude 직접 편집은 금지입니다(state-lib 소유). Pre 훅 우회 여부를 확인하세요." >&2
@@ -473,7 +484,7 @@ reread_gate() {
 # 요구 대조 차단(v4.10 — 명세 6.1 ②): log.md 쓰기를 지켜보지 않고 판정할 때마다 지금 글자를 읽는다(Bash 로 쓴 log 도 같다).
 #   읽는 log = TASK_PATH + 사이드카 <sid>.req-check-paths 의 폴더(state_reqcheck_findings — 폴더마다 파서 한 번).
 #   PreToolUse L1 쓰기만 — 여기 닿은 것은 L0(log.md 자체 포함) · 상태파일 · 고정 지시 · SPEC · MODE 판정을 이미 통과했다.
-#   메인 · 워커 구분 없음(내용 판정). 부르는 자리 = auto(reread_gate 앞) · lazy Pre(PENDING 판정 앞).
+#   메인 · 워커 구분 없음(내용 판정). 부르는 자리 = auto(reread_gate 앞) · review(review_gate 앞) · lazy Pre(PENDING 판정 앞).
 #   위반(닫음 + 넷째 칸 빈 칸) 또는 판정 불가(C2 ② — 꼴 틀림 · 읽기 불가 · 사이드카 손상) → exit 2 + stderr(task · 행 · 경로 ·
 #   까닭 · 푸는 길 · 머리 줄 까닭이면 기대 머리 줄 · 사이드카 판정 불가면 사용자에게 요청). DEBT=1(긴급) → 막지 않고 stderr 한 줄
 #   (위반 · 판정 불가 수 · 생략한 검증) + stdout 에 additionalContext JSON 한 덩어리
@@ -520,6 +531,34 @@ req_check_gate() {
   exit 2
 }
 
+# 함께 읽기 차단(review 방식 — 설계 docs/plans/2026-12-19/review-with-user/design.md 2.2 · 3.5절): 지금 작업 log 의 요구 대조 표를
+#   판정할 때마다 읽는다(state_review_waiting — rc 로만 가른다). rc 0(대기 없음 · 열림 줄 하나 이상)만 돌아오고, rc 1 판정 불가 ·
+#   2 표지 없음 · 3 log 파일 없음 · 4 대기 · 5 열림 줄 없음 · 그 밖(예상 밖 — fail-closed)은 그 문구로 exit 2. 차례는 함수 안에서
+#   정해진다(판정 불가 → 표 없음 → 대기 → 열림 줄 없음). TASK_PATH 가 비면 판정 불가로 막는다. 메인 · 워커를 가르지 않고 DEBT 를 보지 않는다.
+#   부르는 자리 = review 분기의 req_check_gate 뒤 · reread_gate 앞(PreToolUse 만).
+review_gate() {
+  local tp out rc=0 t list=""
+  [ "$EVENT" = "PreToolUse" ] || return 0
+  tp=$(state_get "$STATE" TASK_PATH)
+  out=$(state_review_waiting "$STATE" "$tp") || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    4)
+      while IFS= read -r t; do [ -z "$t" ] || list+="  $t — $tp/log.md"$'\n'; done <<< "$out"
+      {
+        echo "[gate-guard] review — 닫은 task의 변경을 아직 사용자와 함께 읽지 않았다. L1 쓰기를 막는다(메인·워커):"
+        printf '%s' "$list"
+        echo "푸는 길: 그 task의 커밋 범위로 읽기 페이지를 만들어 사용자와 한 덩어리씩 읽는다 → 사용자가 명세 7절의 통과 기준대로 통과시키면 메인이 set-state.sh review-pass <task>(승인 창). 워커는 쓰지 말고 메인에게 보고한다. 통과 뒤 그 task의 칸을 고치거나 줄을 더하거나 빼거나 차례를 바꿔도 다시 읽는다. (review-with-user.md)"
+      } >&2 ;;
+    3) echo "[gate-guard] review — 지금 작업의 log 파일이 없다: ${out:-$tp/log.md}. 작업 폴더가 없는 브랜치로 바꿨거나 폴더를 옮기거나 지운 경우다. L1 쓰기를 막는다. 푸는 길: 그 작업 폴더가 있는 브랜치로 되돌아가거나, 새 작업이면 새 작업 폴더에 log.md 를 Write 해 등록한다(지금 작업은 보관된다)." >&2 ;;
+    2) echo "[gate-guard] review — 지금 작업 log 에 요구 대조 표가 없다. review 방식은 이 표로 task 끝을 안다. templates/log.md 의 '요구 대조' 절을 넣는다(log.md 쓰기는 막히지 않는다)." >&2 ;;
+    5) echo "[gate-guard] review — 요구 대조 표에 열림 줄이 하나도 없다(지금 진행 중인 task 가 없다). L1 쓰기를 막는다. 푸는 길: 다음 task 를 시작하면 그 task 의 요구를 표에 열림으로 옮긴다 · 끝난 task 를 고치려면 그 task 의 줄을 열림으로 되돌린다(다시 닫으면 다시 함께 읽는다). log.md 쓰기는 막히지 않는다. 마감 문서(NEXT · 완료 요약)는 L0 라 이 차단과 무관하다. (task-units.md §3)" >&2 ;;
+    1) echo "[gate-guard] review — 요구 대조 표를 판정할 수 없다: ${out%%$'\n'*}. 표를 templates/log.md 꼴로 고친다." >&2 ;;
+    *) echo "[gate-guard] review — 요구 대조 표를 판정할 수 없다: 예상 밖 판정 결과(rc $rc). 표를 templates/log.md 꼴로 고친다." >&2 ;;
+  esac
+  exit 2
+}
+
 # PENDING_GATE 세팅 (state-lib 원자 writer 경유 — flock+temp+mv). 실패 = fail-closed.
 set_pending() {
   if ! state_set "$STATE" PENDING_GATE 1; then
@@ -530,7 +569,7 @@ set_pending() {
 
 # 구현 주체 알림(implementation-by-workers task 03 — core §5): 메인이 L1 파일을 직접 쓰려 할 때 "구현은 워커에게"를
 #   **세션·작업 폴더(TASK_PATH)마다 한 번** 알린다. **막지 않는다** — 호출부는 이 함수 뒤에 그대로 exit 0 한다.
-#   부르는 자리 = auto 분기의 reread_gate 통과 뒤 하나뿐이다: 그 앞의 차단·ask·L0·PostToolUse·Bash 경로는 모두 이미
+#   부르는 자리 = auto 분기와 review 분기의 reread_gate 통과 뒤 둘이다: 그 앞의 차단·ask·L0·PostToolUse·Bash 경로는 모두 이미
 #   종료했고 lazy 는 부르지 않는다. 여기서는 PreToolUse · 메인(agent_id 없음·빈 값·null — reread_gate 와 같은 기준) ·
 #   긴급 아님(DEBT≠1) 만 더 본다.
 #   왜 일반 echo 가 아니라 JSON 인가: 통과(exit 0)하면서 낸 일반 stdout·stderr 는 모델에게 보이지 않고
@@ -632,7 +671,7 @@ worker_notice() {
 
 # 워커 쓰기 알림(작업마다 게이트 상태 1단계 — 설계 4.4 "Edit/Write L1 분기" · 6 (c)): 워커의 L1 쓰기는 메인의 **지금 작업** 합의로
 #   판정된다. 보관한 작업이 하나 이상이면 워커가 다른 작업의 일을 하고 있을 수 있어, 판정을 통과한 워커 PreToolUse 에 한해
-#   stdout 에 additionalContext JSON 하나를 낸다. **막지 않는다** — 부르는 자리는 auto 통과 · lazy Pre 통과 뒤. 메인은 대상 아님.
+#   stdout 에 additionalContext JSON 하나를 낸다. **막지 않는다** — 부르는 자리는 auto 통과 · review 통과 · lazy Pre 통과 뒤. 메인은 대상 아님.
 #   요구 대조가 긴급(DEBT=1) 알림 JSON 을 이미 냈으면(RQ_NOTICED) 내지 않는다 — stdout 에 JSON 두 덩어리를 두지 않게.
 #   실패(jq 등)는 조용히 통과(worker_notice 와 같은 실패 정책 — 알림은 안내일 뿐).
 RQ_NOTICED=0
@@ -656,7 +695,7 @@ if [ "$SPEC" != "1" ]; then
 [gate-guard] 요구사항 명세 미합의(SPEC=0) — L1(실행물 변경) 진입 차단.
 복구 순서: ① 새 작업 폴더에 log.md 생성(Write 도구로) → 전수 인터뷰 → requirement-spec.md 작성(필수 6칸 — 빈 칸 금지, templates/requirement-spec.md)
   → ② 사용자 합의 답변을 받으면: bash ~/.claude/hooks/set-state.sh spec-approved .claude/lazymode/$SESSION_ID
-  → ③ 자율성 2택(auto/lazy)을 물어 기록 → ④ 이 도구 호출 재시도.
+  → ③ 자율성 3택(auto/lazy/review)을 물어 기록 → ④ 이 도구 호출 재시도.
 긴급 수정(장애 대응)은 유일 예외: 새 작업 폴더에 log.md 생성 → 사용자 긴급 확인(+불가역 데이터 턱) →
   bash ~/.claude/hooks/set-state.sh emergency .claude/lazymode/$SESSION_ID  (MODE=auto·SPEC=1·DEBT=1 — 스모크 즉시, 생략분은 log.md '생략한 검증'에)
 MSG
@@ -665,14 +704,15 @@ MSG
   exit 0
 fi
 
-# 2) 자율성 미선택(MODE=UNSET) → 차단 + 2택 질문.
+# 2) 자율성 미선택(MODE=UNSET) → 차단 + 3택 질문.
 if [ "$MODE" = "UNSET" ] || [ -z "$MODE" ]; then
   if [ "$EVENT" = "PreToolUse" ]; then
     cat >&2 <<MSG
-[gate-guard] 자율성 미선택(MODE=UNSET). 사용자에게 2택을 물어(AskUserQuestion 권장) 아래 명령으로 기록 후 재시도:
-      bash ~/.claude/hooks/set-state.sh mode <auto|lazy> .claude/lazymode/$SESSION_ID
+[gate-guard] 자율성 미선택(MODE=UNSET). 사용자에게 3택을 물어(AskUserQuestion 권장) 아래 명령으로 기록 후 재시도:
+      bash ~/.claude/hooks/set-state.sh mode <auto|lazy|review> .claude/lazymode/$SESSION_ID
   • auto — 명세 합의 후 Claude 자율 실행 (기본 권장 — 검증·리뷰는 stakes 비례).
   • lazy — 매 diff 사용자 이해 게이트(주관식→판정 워커) — 학습·OSS 기여용. (implementation-lazymode.md)
+  • review — auto 처럼 자율 실행하되 task 를 닫을 때마다 그 변경을 사용자와 함께 읽고 통과해야 다음 L1 — PR 리뷰와 같은 페이지 + 대화. (review-with-user.md)
 MSG
     exit 2
   fi
@@ -685,6 +725,17 @@ if [ "$MODE" = "auto" ]; then
   reread_gate
   worker_notice || true   # 차단 판정이 모두 끝난 뒤(통과 확정)에만 — 알림은 판정을 바꾸지 않는다
   worker_task_notice || true   # 워커 쪽 짝(worker_notice 는 워커에서 곧장 돌아오므로 stdout 이 겹치지 않는다)
+  exit 0
+fi
+
+# 3b) review → auto 와 같은 자율 실행 + task 경계의 함께 읽기 게이트(명세 M2·M3)
+if [ "$MODE" = "review" ]; then
+  [ "$EVENT" = "PreToolUse" ] || exit 0   # PostToolUse 는 아무것도 세우지 않는다(PENDING_GATE 는 lazy 전용)
+  req_check_gate        # 닫음 빈 칸 · 판정 불가 먼저(종전 함수 그대로)
+  review_gate           # 판정 불가 · 표 없음(log 파일 없음 · 표지 없음) · 대기 · 열림 줄 없음이면 exit 2
+  reread_gate
+  worker_notice || true
+  worker_task_notice || true
   exit 0
 fi
 
@@ -710,7 +761,7 @@ fi
 # 여기 도달 = 예상 밖 MODE. state_ensure_valid가 enum 밖을 이미 UNSET로 격리하므로 정상 경로에선 불가하나,
 # 방어적으로 fail-closed(게이트를 조용히 끄지 않는다).
 if [ "$EVENT" = "PreToolUse" ]; then
-  echo "[gate-guard] 예상 밖 MODE='$MODE' (.claude/lazymode/$SESSION_ID 확인). auto | lazy 중 하나를 set-state.sh 로 기록한 뒤 다시 시도하세요." >&2
+  echo "[gate-guard] 예상 밖 MODE='$MODE' (.claude/lazymode/$SESSION_ID 확인). auto | lazy | review 중 하나를 set-state.sh 로 기록한 뒤 다시 시도하세요." >&2
   exit 2
 fi
 echo "[gate-guard] 경고: 예상 밖 MODE='$MODE' — 게이트를 적용 못 했습니다(PostToolUse). 상태파일을 확인하세요." >&2

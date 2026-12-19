@@ -102,6 +102,50 @@ legacy_schema_bump() { # <sandbox 안 state-lib.sh 사본>
   n=$(grep -cx 'STATE_SCHEMA=5' "$1" || true)
   [ "$n" = "1" ] || fail legacy-schema-line-not-patched
 }
+# 종전 훅 사본에 "의도한 문구 바꿈"을 건다(sandbox 사본에서만 — fixture 파일은 그대로). 줄 하나를 글 하나(개행으로 여러 줄도)로 바꾼다.
+#   바꿀 옛 줄이 정확히 한 번 있어야 하고, 바꾼 뒤 새 글의 줄 하나하나가 정확히 한 번 있어야 한다.
+legacy_line_swap() { # <sandbox 사본> <옛 줄> <새 글>
+  local f="$1" old="$2" new="$3" n line
+  n=$(grep -cxF -- "$old" "$f" || true)
+  [ "$n" = "1" ] || { echo "  [dbg] 옛 줄 lines=$n in $f: $old"; fail legacy-wording-line-not-found; }
+  _O="$old" _N="$new" awk '$0 == ENVIRON["_O"] { print ENVIRON["_N"]; next } { print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  while IFS= read -r line; do
+    n=$(grep -cxF -- "$line" "$f" || true)
+    [ "$n" = "1" ] || { echo "  [dbg] 새 줄 lines=$n in $f: $line"; fail legacy-wording-line-not-patched; }
+  done <<< "$new"
+}
+# review 방식(설계 docs/plans/2026-12-19/review-with-user/design.md 9절)이 auto · lazy 출력에서 의도해서 바꾼 안내 문구 —
+#   방식 고르기 2택 → 3택 · 명령 목록 · 유효 모드 목록. 그 디렉토리에 있는 gate-guard.sh · session-mode-guard.sh 에 건다
+#   (종전 비교 시험은 이 바꿈 말고는 바이트까지 같은 출력을 본다).
+legacy_review_wording() { # <sandbox 안 종전 사본 디렉토리>
+  local d="$1"
+  if [ -f "$d/gate-guard.sh" ]; then
+    legacy_line_swap "$d/gate-guard.sh" \
+      '  → ③ 자율성 2택(auto/lazy)을 물어 기록 → ④ 이 도구 호출 재시도.' \
+      '  → ③ 자율성 3택(auto/lazy/review)을 물어 기록 → ④ 이 도구 호출 재시도.'
+    legacy_line_swap "$d/gate-guard.sh" \
+      '[gate-guard] 자율성 미선택(MODE=UNSET). 사용자에게 2택을 물어(AskUserQuestion 권장) 아래 명령으로 기록 후 재시도:' \
+      '[gate-guard] 자율성 미선택(MODE=UNSET). 사용자에게 3택을 물어(AskUserQuestion 권장) 아래 명령으로 기록 후 재시도:'
+    legacy_line_swap "$d/gate-guard.sh" \
+      '      bash ~/.claude/hooks/set-state.sh mode <auto|lazy> .claude/lazymode/$SESSION_ID' \
+      '      bash ~/.claude/hooks/set-state.sh mode <auto|lazy|review> .claude/lazymode/$SESSION_ID'
+    legacy_line_swap "$d/gate-guard.sh" \
+      '  • lazy — 매 diff 사용자 이해 게이트(주관식→판정 워커) — 학습·OSS 기여용. (implementation-lazymode.md)' \
+      '  • lazy — 매 diff 사용자 이해 게이트(주관식→판정 워커) — 학습·OSS 기여용. (implementation-lazymode.md)
+  • review — auto 처럼 자율 실행하되 task 를 닫을 때마다 그 변경을 사용자와 함께 읽고 통과해야 다음 L1 — PR 리뷰와 같은 페이지 + 대화. (review-with-user.md)'
+    legacy_line_swap "$d/gate-guard.sh" \
+      "      echo \"[gate-guard] 상태파일은 훅 소유(state-lib) — Claude 직접 편집(Edit/Write) 금지. 상태 기록은 사용자 답변 후 'bash ~/.claude/hooks/set-state.sh <명령> .claude/lazymode/\$SESSION_ID' 가 유일한 경로입니다(spec-approved | mode <auto|lazy> | emergency | debt-clear | gate-pass).\" >&2" \
+      "      echo \"[gate-guard] 상태파일은 훅 소유(state-lib) — Claude 직접 편집(Edit/Write) 금지. 상태 기록은 사용자 답변 후 'bash ~/.claude/hooks/set-state.sh <명령> .claude/lazymode/\$SESSION_ID' 가 유일한 경로입니다(spec-approved | mode <auto|lazy|review> | emergency | debt-clear | gate-pass | review-pass <task>).\" >&2"
+    legacy_line_swap "$d/gate-guard.sh" \
+      "  echo \"[gate-guard] 예상 밖 MODE='\$MODE' (.claude/lazymode/\$SESSION_ID 확인). auto | lazy 중 하나를 set-state.sh 로 기록한 뒤 다시 시도하세요.\" >&2" \
+      "  echo \"[gate-guard] 예상 밖 MODE='\$MODE' (.claude/lazymode/\$SESSION_ID 확인). auto | lazy | review 중 하나를 set-state.sh 로 기록한 뒤 다시 시도하세요.\" >&2"
+  fi
+  if [ -f "$d/session-mode-guard.sh" ]; then
+    legacy_line_swap "$d/session-mode-guard.sh" \
+      '  ② 자율성 2택 질문 — auto(합의 후 자율 실행, 기본 권장) / lazy(매 diff 이해 게이트 — 학습·OSS)' \
+      '  ② 자율성 3택 질문 — auto(합의 후 자율 실행, 기본 권장) / lazy(매 diff 이해 게이트 — 학습·OSS) / review(task 마다 함께 읽기)'
+  fi
+}
 write_sidecar() { # <turn> <ts> <body>
   printf '#turn=%s\n#ts=%s\n%s' "$1" "$2" "$3" > "$SIDECAR"
 }

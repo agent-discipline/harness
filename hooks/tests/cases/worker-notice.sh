@@ -135,6 +135,7 @@ wn_legacy_init() { # fixture 사본 → $WN_LEGACY_DIR (SCRIPT_DIR 기준 state-
     cp "$WN_LEGACY_SOURCE/$name" "$WN_LEGACY_DIR/$name"
   done
   legacy_schema_bump "$WN_LEGACY_DIR/state-lib.sh"   # U2: 스키마 숫자 4 → 5 (설계 7.8절)
+  legacy_review_wording "$WN_LEGACY_DIR"   # review 방식이 의도해서 바꾼 안내 문구(2택 → 3택 등)만 사본에 건다
 }
 wn_clear_state_dir() { find "$STATE_DIR" -mindepth 1 -delete 2>/dev/null || true; }
 # 상태 디렉토리를 비우고 시나리오를 세운다 → WN_JSON(그 시나리오의 입력) · WN_HOLD_LOCK(1 이면 실행 중 상태 lock 점유)
