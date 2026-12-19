@@ -758,12 +758,12 @@ rp_records_case_fails() { # <assert-id> <경로...> — 그 경로들을 바꾼 
   rp_assert_fail "$id"
   rp_assert_no_pages "$id-no-pages"
 }
-test_rp_13b_records_only_rejects_paths_outside_the_record_files() { # ② ③ ④ ⑧
+test_rp_13b_records_only_rejects_paths_outside_the_record_files() { # ② ③ ④
+  # ⑧(11:25 — review/ 페이지는 기록 아님)은 고친 계약으로 뒤집혔다: 작업 폴더 review/ 아래는 기록 커밋으로 받는다(rp_25).
   rp_setup
   rp_records_case_fails rp13b-design-doc "$RP_WF/log.md" "$RP_WF/design.md"          # ② 같은 작업 폴더의 설계 문서
   rp_records_case_fails rp13b-outside-plans docs/notes.md                           # ③ docs/plans/ 밖
   rp_records_case_fails rp13b-nested-docs docs/a/plans/x/y/log.md                   # ④ 루트에 붙지 않은 docs
-  rp_records_case_fails rp13b-review-page "$RP_WF/review/T01/index.html"            # ⑧ 11:25 — review/ 페이지는 기록 아님
 }
 
 test_rp_13c_repo_root_named_docs_uses_no_prefix() { # ⑤ 루트 이름이 소문자 docs
@@ -1465,4 +1465,181 @@ test_rp_24b_deleted_line_between_two_chunks_attaches() {
 test_rp_24c_deleted_line_at_file_end_attaches_to_last_chunk() {
   rp_setup
   rp24_case rp24c $'a-1\na-2\na-3\na-4\na-5\nb-1\nb-2\nb-3\nb-4\nb-5\ngone-end\n' gone-end
+}
+
+# ═════════════════════ 고친 계약 2: 함께 읽은 페이지 폴더도 기록 커밋 · 바이너리 알림 · ONLY 쓰기 실패 · <title> 표지
+
+# ── rp_25 · 작업 폴더의 review/ 아래(깊이 무관)는 기록 커밋으로 받는다 ─────────────
+RP_PF='docs/plans/a/b/review'
+test_rp_25a_review_page_folder_commit_is_listed_by_files_without_content() {
+  rp_setup
+  rp_put "$RP_PF/T02/index.html" $'<p>pagewordzeta</p>\n'
+  rp_put "$RP_PF/T02/data/c1.json" $'{"gist": "pagewordzeta"}\n'
+  local r; r=$(rp_commit review-pages)
+  # 자료 확인: 이 커밋은 페이지 폴더의 두 파일만 바꿨다
+  [ "$(rp_git diff --name-only "$RP_BASE" "$r" | LC_ALL=C sort | tr '\n' ' ')" = "$RP_PF/T02/data/c1.json $RP_PF/T02/index.html " ] \
+    || fail rp25a-fixture-two-page-files
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_ok rp25a 0 0
+  assert_stdout_match "$RP_W_RECORDS 1([^0-9]|\$)" rp25a-stdout-record-count
+  local cpages; cpages=$(find "$RP_OUT" -maxdepth 1 -name 'c*.html')
+  [ -z "$cpages" ] || { echo "  [dbg] $cpages"; fail rp25a-no-commit-pages; }
+  assert_file_contains "$RP_OUT/index.html" "$RP_W_RECORDS" rp25a-records-word
+  assert_file_contains "$RP_OUT/index.html" "$RP_PF/T02/index.html" rp25a-lists-index-html
+  assert_file_contains "$RP_OUT/index.html" "$RP_PF/T02/data/c1.json" rp25a-lists-data-json
+  assert_file_not_contains "$RP_OUT/index.html" 'pagewordzeta' rp25a-content-not-on-page
+}
+
+test_rp_25b_review_page_files_with_log_in_one_commit_pass() {
+  rp_setup
+  rp_put docs/plans/a/b/log.md $'log with pages\n'
+  rp_put "$RP_PF/T02/index.html" $'<p>page</p>\n'
+  rp_put "$RP_PF/T02/data/c1.json" $'{}\n'
+  local r; r=$(rp_commit log-and-pages)
+  [ "$(rp_git diff --name-only "$RP_BASE" "$r" | wc -l | tr -d ' ')" = "3" ] || fail rp25b-fixture-three-files
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_ok rp25b 0 0
+  assert_file_contains "$RP_OUT/index.html" 'docs/plans/a/b/log.md' rp25b-lists-log
+  assert_file_contains "$RP_OUT/index.html" "$RP_PF/T02/index.html" rp25b-lists-page
+}
+
+test_rp_25c_review_page_files_with_code_file_fail_naming_the_code_file() {
+  rp_setup
+  rp_put "$RP_PF/T02/index.html" $'<p>page</p>\n'
+  rp_put src/x.py $'print(1)\n'
+  local r; r=$(rp_commit pages-and-code)
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_fail rp25c
+  assert_stderr_match 'src/x\.py' rp25c-names-code-file
+  rp_assert_no_pages rp25c-no-pages
+}
+
+rp25_rejected() { # <assert-id> <경로> — 그 경로 하나만 바꾼 커밋을 records_only 에 적으면 실패하고 stderr 에 그 경로
+  rp_records_case_fails "$1" "$2"
+  assert_stderr_match "$(printf '%s' "$2" | sed 's/\./\\./g')" "$1-names-path"
+}
+test_rp_25d_review_folders_outside_a_work_folder_are_not_records() {
+  rp_setup
+  rp25_rejected rp25d-plans-one-level docs/plans/a/review/x.html       # 작업 폴더(plans/<a>/<b>/)가 아님
+  rp25_rejected rp25d-docs-review docs/review/x.html                   # plans/ 밖
+  rp25_rejected rp25d-src-review src/review/x.py                       # docs/ 밖
+  rp25_rejected rp25d-reviews-plural docs/plans/a/b/reviews/x.html     # 폴더 이름이 review 가 아님
+}
+
+test_rp_25e_symlink_under_review_folder_fails() {
+  rp_setup
+  local q="$RP_PF/T02/link.html"
+  mkdir -p "$RP_REPO/$RP_PF/T02"
+  ln -s ../../../../../../README.md "$RP_REPO/$q"
+  local r; r=$(rp_commit symlink-page)
+  rp_git ls-tree "$r" -- "$q" | grep -q '^120000 blob' || fail rp25e-fixture-symlink
+  [ "$(rp_git diff --name-only "$RP_BASE" "$r")" = "$q" ] || fail rp25e-fixture-symlink-only-path
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_fail rp25e
+  rp_assert_no_pages rp25e-no-pages
+}
+
+test_rp_25f_rename_out_of_review_folder_fails() {
+  rp_setup
+  rp_put "$RP_PF/T02/x.html" $'<p>moved page</p>\n'
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  mkdir -p "$RP_REPO/src"
+  rp_git mv "$RP_PF/T02/x.html" src/x.html
+  local r; r=$(rp_commit move-out)
+  rp_git diff --name-status -M "$RP_BASE" "$r" | grep -q "^R100	$RP_PF/T02/x.html	src/x.html\$" || fail rp25f-fixture-rename
+  rp_review "$RP_BASE" "$r" "$r" '{}' "$r"
+  rp_run
+  rp_assert_fail rp25f
+  rp_assert_no_pages rp25f-no-pages
+}
+
+# ── rp_26 · 바이너리로 처리한 파일은 stdout 에도 알린다 ────────────────────────────
+test_rp_26_binary_handled_file_is_reported_on_stdout_and_index() {
+  rp_setup
+  printf 'a\000b\n' > "$RP_REPO/flip.dat"
+  rp_commit prep >/dev/null
+  rp_rebase_here
+  rp_put flip.dat $'text one\ntext two\n'
+  local c1; c1=$(rp_commit bin-to-text)
+  # 자료 확인: 옛 내용에 NUL 이 있고 새 내용에는 없다 · git 도 바이너리로 본다
+  rp_git cat-file blob "$RP_BASE:flip.dat" | python3 -I -c 'import sys; sys.exit(0 if b"\0" in sys.stdin.buffer.read() else 1)' \
+    || fail rp26-fixture-old-has-nul
+  [ "$(rp_git cat-file blob "$c1:flip.dat")" = $'text one\ntext two' ] || fail rp26-fixture-new-text
+  rp_git diff --numstat "$RP_BASE" "$c1" | grep -q '^-	-	flip.dat' || fail rp26-fixture-git-says-binary
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(jq -cn '{path: "flip.dat", role: ["시험 파일"], imports_note: "import 없음",
+    why_change: ["바이너리를 글로 바꿈"], binary_note: ["옛 내용이 바이너리"], chunks: []}')"
+  rp_run
+  rp_assert_ok rp26 0 0
+  printf '%s\n' "$HOOK_STDOUT" | grep "$RP_W_BINARY" | grep -qF 'flip.dat' \
+    || { echo "  [dbg] stdout=$(printf '%s' "$HOOK_STDOUT" | tr '\n' '~' | head -c 240)"; fail rp26-stdout-binary-line-names-path; }
+  # index.html: 그 경로와 `바이너리` 가 한 목록 항목(<li>) 안에 함께
+  python3 -I - "$RP_OUT/index.html" "$RP_W_BINARY" <<'PY' || fail rp26-index-path-with-binary-word
+import sys
+page = open(sys.argv[1], encoding="utf-8").read()
+sys.exit(0 if any("flip.dat" in li and sys.argv[2] in li for li in page.split("<li")) else 1)
+PY
+  # 바이너리가 없는 범위의 stdout 에는 그 낱말이 없다(대조군)
+  rp_out out2
+  rp_rebase_here
+  rp_put plain.txt $'plain-1\n'
+  local c2; c2=$(rp_commit plain)
+  rp_review "$RP_BASE" "$c2" "$c2"
+  rp_cjson 1 "$c2" "$(rp_file A "$c2" plain.txt)"
+  rp_run
+  rp_assert_ok rp26-plain 1 0
+  assert_stdout_no_match "$RP_W_BINARY" rp26-plain-no-binary-word
+}
+
+# ── rp_27 · ONLY 의 쓰기 실패(데이터에 짝 없는 서로게이트)도 check/ 를 남기지 않는다 ──────
+test_rp_27_only_with_lone_surrogate_fails_and_leaves_no_check_folder() {
+  rp_setup
+  rp_put a.txt $'sur-1\n'
+  local c1; c1=$(rp_commit c1)
+  rp_review "$RP_BASE" "$c1" "$c1"
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" a.txt)"
+  # 설명 글(problem)에 JSON 글 "\ud800" 을 넣는다 — jq 는 서로게이트를 U+FFFD 로 바꾸므로 파이썬으로 쓴다
+  python3 -I - "$RP_OUT/data/c1.json" <<'PY' || fail rp27-fixture-write
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d["problem"] = ["짝 없는 \ud800 서로게이트"]
+open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=True))
+PY
+  grep -qF '\ud800' "$RP_OUT/data/c1.json" || fail rp27-fixture-surrogate-in-json
+  [ ! -e "$RP_OUT/check" ] || fail rp27-fixture-no-check-before
+  rp_run ONLY=1
+  rp_assert_fail rp27
+  [ ! -e "$RP_OUT/check" ] || { echo "  [dbg] 남은 것: $(find "$RP_OUT/check" | tr '\n' ' ')"; fail rp27-no-check-folder-left; }
+}
+
+# ── rp_28 · <title> 은 표지를 글자로만(태그 없이) ─────────────────────────────────
+test_rp_28_title_shows_rlo_as_plain_code_point_text() {
+  rp_setup
+  local rlo; rlo=$(rp21_raw 202E)
+  rp_put t.txt $'title-1\n'
+  local c1; c1=$(rp_commit "subject ${rlo} reversed")
+  rp_git log -1 --format=%s "$c1" | LC_ALL=C grep -qF -- "$rlo" || fail rp28-fixture-subject
+  rp_review "$RP_BASE" "$c1" "$c1"
+  # 대상 이름(label)에도 U+202E — 목차 · 장 페이지의 <title> 에 실린다
+  jq --arg r "$rlo" '.target.label = ("T" + $r + "01")' "$RP_OUT/data/review.json" > "$RP_OUT/data/review.json.tmp"
+  mv "$RP_OUT/data/review.json.tmp" "$RP_OUT/data/review.json"
+  jq -r .target.label "$RP_OUT/data/review.json" | LC_ALL=C grep -qF -- "$rlo" || fail rp28-fixture-label
+  rp_cjson 1 "$c1" "$(rp_file A "$c1" t.txt)"
+  rp_run
+  rp_assert_ok rp28 1 0
+  local f
+  for f in index.html c1.html; do
+    grep -q '<title>' "$RP_OUT/$f" || fail "rp28-$f-has-title"
+    if LC_ALL=C grep -qF -- "$rlo" "$RP_OUT/$f"; then fail "rp28-$f-no-raw"; fi
+    grep -qE '<title>[^<]*T[^<]*U\+202E[^<]*01[^<]*</title>' "$RP_OUT/$f" \
+      || { echo "  [dbg] $(grep -o '<title>.*</title>' "$RP_OUT/$f" | head -c 240)"; fail "rp28-$f-title-label-plain-marker"; }
+  done
+  grep -qE '<title>[^<]*subject [^<]*U\+202E[^<]* reversed[^<]*</title>' "$RP_OUT/c1.html" \
+    || { echo "  [dbg] $(grep -o '<title>.*</title>' "$RP_OUT/c1.html" | head -c 240)"; fail rp28-c1-title-subject-plain-marker; }
 }
