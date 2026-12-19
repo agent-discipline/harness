@@ -910,3 +910,87 @@ state_review_pass() { # <state> <작업 폴더> <지문> → rc 0/2/10/4/6/1
       print want
     }' "$fp $folder"
 }
+
+# ── v4.15 테스트 목록 칸 (test-first-and-count — 칸의 꼴 정본 = templates/requirement-spec.md ② "불변식 → 지키는 테스트") ──
+# 명세 ②의 목록 칸이 찼는지만 본다(무엇을 적었는지는 보지 않는다). 읽는 방식은 위 요구 대조(state_reqcheck_scan)와 같다 —
+#   명세를 끝까지 읽고, 줄마다 앞뒤 공백(줄 끝 \r 포함)을 무시하고, awk 는 글자열을 그대로 견주며(`==` — 요구 대조 파서처럼 LC_ALL=C 는 주지 않는다), 표지 줄 = 줄 전체가 표지인 줄
+#   (문장 안 인용은 표지가 아니다 · 코드 펜스는 세지 않는다 · 표지 줄이 둘 이상이면 판정 불가 — 그래서 파일 끝까지 센다).
+#   다른 점: 구역 = 표지 다음 줄부터 처음으로 `## `(샵 둘 + 공백 — `### ` 는 끝이 아니다)로 시작하는 줄 앞까지(없으면 파일 끝).
+#   구역 안의 **첫 표** 하나만 읽는다 — 표지와 머리 줄 사이에 글이 있어도 된다. 표의 줄 = `|` 로 시작하는 줄 — 빈 줄 · `|` 없는
+#   줄에서 표가 끝난다(`|` 를 담았는데 `|` 로 시작하지 않으면 판정 불가). 구분 줄은 칸마다 `-` 하나 이상(`:` 허용). 칸은 셋,
+#   칸 안의 `\|` 는 경계가 아니다. 찬 칸 = 요구 대조의 빈 칸이 아닌 칸(앞뒤 공백을 떼고 비지 않았고 `-` · `—` · `?` 하나뿐이 아님).
+#   해당 없음 줄 = 앞뒤 공백과 앞의 불릿(`- ` · `* `)을 뗀 줄이 `해당 없음` 으로 시작하는 줄(표의 줄은 아니다). 그 뒤가
+#   공백 · 줄표(`—` · `–` · `-`) · 공백 · 비지 않은 이유이면 "이유 있는" 줄, 아니면 "이유 없는" 줄이다.
+#   판정 차례: 표지 줄 둘 이상(판정 불가) → 표지 없음(보지 않음) → 이유 있는 해당 없음 줄(찼다 — 표는 보지 않는다) →
+#     이유 없는 해당 없음 줄(비었다) → 표의 꼴 틀림 · 구역에 표 없음(판정 불가) → 일부 칸만 찬 줄 · 찬 줄 없음(비었다) → 찼다.
+#   rc 0 = 찼다(출력 없음) · rc 1 = 판정 불가(심링크 · 비정규 · 읽기 불가 · 표지 줄 둘 이상 · 꼴 틀림 · 구역에 표 없음) —
+#     stdout = 까닭 한 줄(행 번호가 있으면 함께) · rc 2 = 표지 없음 · 파일 없음(보지 않음) — 출력 없음 ·
+#     rc 3 = 비었다(찬 줄 없음 · 일부 칸만 찬 줄 · 이유 없는 해당 없음 줄) — stdout = 까닭 한 줄과 행 번호.
+#   머리 줄이 까닭인 판정 불가는 까닭에 `머리 줄` 낱말을 담는다(gate-guard 가 그때 기대 머리 줄을 덧붙인다).
+TESTLIST_MARKER='<!-- test-list:v1 -->'
+TESTLIST_HEADER='| 불변식 | 지키는 테스트(이름 = 규칙 문장) | 층 |'
+state_testlist_scan() { # <requirement-spec.md> → rc 0 / 1 / 2 / 3
+  local f="${1:-}" out rc=0
+  [ -n "$f" ] || return 2
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then return 2; fi
+  { [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ]; } \
+    || { printf '%s\n' "명세를 읽을 수 없음(심링크 · 정규 파일 아님 · 권한): $f"; return 1; }
+  # awk 종료 코드: 0 찼다 · 1 판정 불가(까닭 출력) · 3 표지 없음 · 4 비었다(까닭 출력) · 그 밖 = 읽기 실패(판정 불가).
+  out=$(_TL_M="$TESTLIST_MARKER" _TL_H="$TESTLIST_HEADER" _TL_N="해당 없음" awk '
+    function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function blank(s) { s = trim(s); return (s == "" || s == "-" || s == "—" || s == "?") }
+    function die(m)  { if (!bad) why = m " (" NR "행)"; bad = 1; st = 4 }   # 표만 끝낸다 — 구역의 해당 없음 줄과 뒤의 표지 줄은 계속 센다
+    function not_applicable(s,   r) {   # 0 해당 없음 줄 아님 · 1 이유 있음 · 2 이유 없음
+      if (substr(s, 1, 2) == "- " || substr(s, 1, 2) == "* ") s = substr(s, 3)
+      if (index(s, ENVIRON["_TL_N"]) != 1) return 0
+      r = substr(s, length(ENVIRON["_TL_N"]) + 1)
+      if (substr(r, 1, 1) != " ") return 2
+      r = substr(r, 2)
+      if (index(r, "— ") == 1) r = substr(r, length("— ") + 1)
+      else if (index(r, "– ") == 1) r = substr(r, length("– ") + 1)
+      else if (index(r, "- ") == 1) r = substr(r, 3)
+      else return 2                       # 줄표가 없거나 줄표 뒤가 빈 줄(줄 끝 공백은 trim 이 이미 뗐다 — 그래서 "— " 뒤는 늘 비지 않는다)
+      return 1
+    }
+    { line = trim($0); if (line == ENVIRON["_TL_M"] && ++marks <= 2) mark_nr[marks] = NR }
+    st == 0 { if (line == ENVIRON["_TL_M"]) { st = 1; mark_at = NR }; next }
+    st == 5 { next }                                         # 구역이 끝났다 — 표지 줄만 센다(위)
+    substr($0, 1, 3) == "## " { st = 5; next }
+    { k = not_applicable(line)
+      if (k == 1) reasoned = 1
+      else if (k == 2 && !reasonless) reasonless = NR }
+    st == 1 { if (substr(line, 1, 1) != "|") next             # 표지와 머리 줄 사이의 글
+              if (line != ENVIRON["_TL_H"]) { die("테스트 목록 표의 머리 줄이 꼴과 다름"); next }
+              head_at = NR; st = 2; next }
+    st == 2 { if (line !~ /^\|[ :]*-[ :-]*\|[ :]*-[ :-]*\|[ :]*-[ :-]*\|$/) { die("테스트 목록 표의 구분 줄이 꼴과 다름"); next }
+              sep_at = NR; st = 3; next }
+    st == 3 { if (substr(line, 1, 1) != "|") {                 # 빈 줄 · | 없는 글에서 표가 끝난다
+                if (index(line, "|")) { die("테스트 목록 표의 줄이 | 로 시작하지 않음"); next }
+                st = 4; next }
+              gsub(/\\\|/, "\001", line)                     # 칸 안의 \| 는 경계가 아니다
+              if (length(line) < 2 || substr(line, length(line)) != "|") { die("테스트 목록 표의 줄이 | 로 끝나지 않음"); next }
+              n = split(substr(line, 2, length(line) - 2), c, "|")
+              if (n != 3) { die("테스트 목록 표의 칸 수가 3이 아님: " n); next }
+              filled = !blank(c[1]) + !blank(c[2]) + !blank(c[3])
+              if (filled == 3) full++
+              else if (filled > 0 && !partial) partial = NR
+              next }
+    END { if (marks >= 2) { print "테스트 목록 표지 줄이 둘 이상 — 명세에 하나만 둔다 (" mark_nr[1] "행 · " mark_nr[2] "행)"; exit 1 }
+          if (marks == 0) exit 3
+          if (reasoned) exit 0
+          if (reasonless) { print "해당 없음 줄에 이유가 없음 — `해당 없음 — <이유>` 꼴이어야 한다 (" reasonless "행)"; exit 4 }
+          if (bad) { print why; exit 1 }
+          if (!head_at) { print "테스트 목록 표지 아래 구역에 표(머리 줄)가 없음 (표지 " mark_at "행)"; exit 1 }
+          if (!sep_at) { print "테스트 목록 표의 구분 줄이 없음 (" head_at "행 다음 줄)"; exit 1 }
+          if (partial) { print "세 칸 가운데 일부만 찬 줄이 있음 (" partial "행)"; exit 4 }
+          if (!full) { print "세 칸이 모두 찬 줄이 없음 (머리 줄 " head_at "행)"; exit 4 }
+          exit 0 }
+  ' "$f" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) printf '%s\n' "${out:-테스트 목록 판정 불가: $f}"; return 1 ;;
+    3) return 2 ;;
+    4) printf '%s\n' "${out:-테스트 목록이 비었음: $f}"; return 3 ;;
+    *) printf '%s\n' "명세 읽기 실패(awk rc $rc): $f"; return 1 ;;
+  esac
+}

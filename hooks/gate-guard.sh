@@ -21,12 +21,14 @@
 #   - MODE=lazy:
 #       · PostToolUse(Edit|Write) → PENDING_GATE=1 (diff 발생 = 게이트 빚짐)
 #       · PreToolUse(Edit|Write)  → PENDING_GATE=1 이면 차단(직전 diff 게이트 먼저) — 통과 시 `set-state.sh gate-pass`
-#   - MODE=review: auto 와 같은 자율 실행 + task 경계의 함께 읽기 게이트(review_gate — 메인·워커). 지금 작업 log 의 요구 대조 표에서
+#   - MODE=review: auto 와 같은 자율 실행(요구 대조 → 테스트 목록이 먼저 돈다) + 그 뒤 task 경계의 함께 읽기 게이트(review_gate — 메인·워커). 지금 작업 log 의 요구 대조 표에서
 #       줄이 모두 닫음인 task 의 지문으로 된 `REVIEWED=` 줄이 상태 파일에 없거나, 표를 판정할 수 없거나, 표가 없거나, 열림 줄이
 #       하나도 없으면 PreToolUse L1 쓰기를 막는다. 통과 기록은 `set-state.sh review-pass <task>`(메인 — 승인 창). PostToolUse 는 아무것도 세우지 않는다.
 #   - 압축 뒤 미독(v4.5): 위 판정을 모두 통과한 PreToolUse L1 쓰기(메인만)를 작업 기록 Read 전까지 차단(reread_gate).
 #   - 요구 대조(v4.10): SPEC/MODE 를 통과한 PreToolUse L1 쓰기(메인·워커)를, 읽는 log 의 요구 대조 표에 닫음 빈 칸이나
 #     판정 불가가 있으면 차단(req_check_gate — DEBT=1 이면 알림만). 표지 없는 log 는 대상 아님.
+#   - 테스트 목록(v4.15): 요구 대조 다음, TASK_PATH 의 명세 ② 목록 칸이 비었거나 판정 불가면 PreToolUse L1 쓰기를 차단
+#     (test_list_gate — DEBT=1 이면 알림만). 표지 없는 명세 · 명세 없음은 대상 아님.
 #   - 워커 쓰기 알림: 판정을 통과한 워커 PreToolUse L1 쓰기에, 보관한 작업이 있으면 "지금 작업 <이름>의 합의로 판정됐다" 를
 #     additionalContext 로(worker_task_notice — 막지 않음). 판정은 메인과 같은 맨 위 키다(워커를 작업에 묶는 것은 2단계).
 #   - 상태파일(.claude/lazymode/*) Edit/Write/MultiEdit → classify 이전에 **하드 거부(exit 2, MODE 무관)**:
@@ -535,7 +537,7 @@ req_check_gate() {
 #   판정할 때마다 읽는다(state_review_waiting — rc 로만 가른다). rc 0(대기 없음 · 열림 줄 하나 이상)만 돌아오고, rc 1 판정 불가 ·
 #   2 표지 없음 · 3 log 파일 없음 · 4 대기 · 5 열림 줄 없음 · 그 밖(예상 밖 — fail-closed)은 그 문구로 exit 2. 차례는 함수 안에서
 #   정해진다(판정 불가 → 표 없음 → 대기 → 열림 줄 없음). TASK_PATH 가 비면 판정 불가로 막는다. 메인 · 워커를 가르지 않고 DEBT 를 보지 않는다.
-#   부르는 자리 = review 분기의 req_check_gate 뒤 · reread_gate 앞(PreToolUse 만).
+#   부르는 자리 = review 분기의 test_list_gate 뒤 · reread_gate 앞(PreToolUse 만).
 review_gate() {
   local tp out rc=0 t list=""
   [ "$EVENT" = "PreToolUse" ] || return 0
@@ -556,6 +558,49 @@ review_gate() {
     1) echo "[gate-guard] review — 요구 대조 표를 판정할 수 없다: ${out%%$'\n'*}. 표를 templates/log.md 꼴로 고친다." >&2 ;;
     *) echo "[gate-guard] review — 요구 대조 표를 판정할 수 없다: 예상 밖 판정 결과(rc $rc). 표를 templates/log.md 꼴로 고친다." >&2 ;;
   esac
+  exit 2
+}
+
+# 테스트 목록 차단(v4.15 — test-first-and-count 명세 H1 ~ H7): TASK_PATH 의 requirement-spec.md 하나를 판정할 때마다 읽는다
+#   (state_testlist_scan — 사이드카 · 보관한 작업은 보지 않는다: 목록은 지금 작업의 합의에 딸린다).
+#   PreToolUse L1 쓰기만 · 메인 · 워커 구분 없음. 부르는 자리 = req_check_gate 바로 다음(auto 는 reread_gate 앞 · review 는
+#   review_gate 앞 · lazy Pre 는 PENDING 판정 앞) — 요구 대조가 막으면 여기 닿지 않아 요구 대조의 메시지만 나간다.
+#   비었다(rc 3) · 판정 불가(rc 1) → exit 2 + stderr(명세 경로 · 까닭과 행 · 푸는 길 · 머리 줄 까닭이면 기대 머리 줄).
+#   판정 불가의 메시지와 푸는 길에는 "비었다" 낱말을 쓰지 않는다(둘을 낱말로 가른다). DEBT=1(긴급) → 막지 않고 stderr 한 줄 +
+#   stdout additionalContext JSON 하나 — 요구 대조가 이미 JSON 을 냈으면(RQ_NOTICED=1) stderr 한 줄만. JSON 을 내면 RQ_NOTICED=1.
+#   찼다 · 보지 않음(rc 0 · 2 — 표지 없음 · 명세 없음 · TASK_PATH 없음)이면 아무것도 내지 않는다(종전 출력 바이트 그대로).
+#   검사를 끄는 환경 변수 · 플래그는 두지 않는다(자가 우회 금지). 명세 쓰기(docs/**)는 L0 라 막히지 않는다.
+test_list_gate() {
+  local task_path spec out rc=0 kind howto context
+  [ "$EVENT" = "PreToolUse" ] || return 0
+  task_path=$(state_get "$STATE" TASK_PATH)
+  [ -n "$task_path" ] || return 0
+  spec="$task_path/requirement-spec.md"
+  out=$(state_testlist_scan "$spec") || rc=$?
+  case "$rc" in
+    0|2) return 0 ;;
+    3) kind="비었다"
+       howto="명세 ②의 표지 줄 아래 표에 세 칸(불변식 · 지키는 테스트 · 층)이 모두 찬 줄을 하나 이상 적고 일부 칸만 찬 줄을 채우거나 지운다. 구역 안의 이유 없는 해당 없음 줄은 이유를 적거나 지운다. 테스트로 볼 실행물이 없는 작업(문서·설계)이면 표 대신 '해당 없음 — <이유>' 줄을 표지 줄 아래(다음 '## ' 줄 앞)에 따로 한 줄로 적는다 — 표지 위 안내 문장 안에 적은 것은 세지 않는다. 실행물을 바꾸는데 테스트를 쓰지 않으려면 먼저 사용자에게 묻는다(playbooks/testing.md §1). 명세 합의 뒤에 목록을 채우거나 바꿨으면 사용자에게 목록을 보이고 합의받은 뒤 진행한다(playbooks/testing.md §1 1)." ;;
+    *) kind="판정 불가"
+       howto="표지 줄을 하나만 두고 그 아래 첫 표를 templates/requirement-spec.md ②의 꼴(머리 줄 · 구분 줄 · 세 칸)로 고친다. 테스트로 볼 실행물이 없는 작업(문서·설계)이면 표 대신 '해당 없음 — <이유>' 줄을 표지 줄 아래(다음 '## ' 줄 앞)에 따로 한 줄로 적는다 — 표지 위 안내 문장 안에 적은 것은 세지 않는다. 실행물을 바꾸는데 테스트를 쓰지 않으려면 먼저 사용자에게 묻는다(playbooks/testing.md §1). 명세 합의 뒤에 목록을 채우거나 바꿨으면 사용자에게 목록을 보이고 합의받은 뒤 진행한다(playbooks/testing.md §1 1)." ;;
+  esac
+  howto+=" 명세 쓰기(docs/**)는 막히지 않는다(L0)."
+  [ "$kind" = "비었다" ] || case "$out" in *'머리 줄'*) out+=$'\n'"  기대하는 머리 줄(글자 그대로): $TESTLIST_HEADER" ;; esac
+  if [ "$(state_get "$STATE" DEBT)" = "1" ]; then
+    echo "[gate-guard] 테스트 목록 — 긴급(DEBT=1)이라 막지 않는다: $kind — $spec — 작업 폴더 log.md 의 '생략한 검증'에 빚으로 적는다." >&2
+    [ "$RQ_NOTICED" = 0 ] || return 0   # stdout 의 JSON 은 한 덩어리만 — 요구 대조가 이미 냈다
+    context=$(jq -cn --arg context "[gate-guard] 테스트 목록 — 긴급(DEBT=1)이라 막지 않는다: $kind — $spec"$'\n'"  $out"$'\n'"작업 폴더 log.md 의 '생략한 검증'에 빚으로 적고, 해소 전에는 task 를 닫지 않는다. 푸는 길: $howto" \
+      '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$context}}' 2>/dev/null) && [ -n "$context" ] \
+      || { echo "[gate-guard] 경고: 테스트 목록 알림 JSON 생성 실패 — 알림 생략(긴급 — 통과)." >&2; return 0; }
+    printf '%s\n' "$context"
+    RQ_NOTICED=1   # worker_task_notice 가 두 번째 덩어리를 내지 않게
+    return 0
+  fi
+  {
+    echo "[gate-guard] 테스트 목록 — $kind: $spec 의 ② 목록 칸. L1 쓰기를 막는다:"
+    printf '  %s\n' "$out"
+    echo "푸는 길: $howto"
+  } >&2
   exit 2
 }
 
@@ -722,6 +767,7 @@ fi
 # 3) auto → 구현 게이트 없음 (명세 합의 후 자율 실행 — 검증·리뷰는 stakes 비례)
 if [ "$MODE" = "auto" ]; then
   req_check_gate
+  test_list_gate
   reread_gate
   worker_notice || true   # 차단 판정이 모두 끝난 뒤(통과 확정)에만 — 알림은 판정을 바꾸지 않는다
   worker_task_notice || true   # 워커 쪽 짝(worker_notice 는 워커에서 곧장 돌아오므로 stdout 이 겹치지 않는다)
@@ -732,6 +778,7 @@ fi
 if [ "$MODE" = "review" ]; then
   [ "$EVENT" = "PreToolUse" ] || exit 0   # PostToolUse 는 아무것도 세우지 않는다(PENDING_GATE 는 lazy 전용)
   req_check_gate        # 닫음 빈 칸 · 판정 불가 먼저(종전 함수 그대로)
+  test_list_gate        # 목록 비었다 · 판정 불가 — auto 와 같은 자리(함께 읽기 게이트 앞)
   review_gate           # 판정 불가 · 표 없음(log 파일 없음 · 표지 없음) · 대기 · 열림 줄 없음이면 exit 2
   reread_gate
   worker_notice || true
@@ -748,6 +795,7 @@ if [ "$MODE" = "lazy" ]; then
   fi
   if [ "$EVENT" = "PreToolUse" ]; then
     req_check_gate   # PENDING 판정 앞 — 막힌 쓰기는 PENDING_GATE 를 세우지 않는다(Post 가 오지 않는다)
+    test_list_gate   # 같은 까닭으로 PENDING 판정 앞
     if [ "$PENDING" = "1" ]; then
       echo "[gate-guard] 직전 diff의 이해 게이트가 미처리(PENDING_GATE=1)입니다. 먼저 (1) before/after 스니펫 기록 → (2) 사용자 주관식 설명 → (3) 판정 워커 verdict=pass 를 거치고, 통과하면 'bash ~/.claude/hooks/set-state.sh gate-pass .claude/lazymode/$SESSION_ID' 로 내린 뒤 다시 시도하세요. (implementation-lazymode.md §1·§4)" >&2
       exit 2

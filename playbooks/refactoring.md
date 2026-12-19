@@ -1,6 +1,6 @@
 # playbook: refactoring (절차 지식 — 모드 아님)
 
-> 트리거: **리팩토링 작업 착수 시**(JIT — core v4 §8 표. 훅 강제 아님·자율성 모드 auto/lazy와 직교). 순서가 고정된 완결 절차.
+> 트리거: **리팩토링 작업 착수 시**(JIT — core v4 §8 표. 훅 강제 아님·자율성 모드 auto/lazy/review와 직교). 순서가 고정된 완결 절차.
 > 목적: 외부 관찰 동작을 **보존**한 채 내부 구조만 바꾼다. 안전망(특성테스트)을 먼저 깔고, Claude가 소단위로 변환하며 매 단위 green을 유지한다.
 > 단일 출처: `docs/plans/2026-07-19/harness-v3-restructure/` (D6·D1-14). 그룹핑·경계 카탈로그는 `playbooks/design-taste.md`.
 
