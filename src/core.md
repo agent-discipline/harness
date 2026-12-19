@@ -118,7 +118,7 @@
 - **남은 기록**: 세션 시작 때 "직전 세션의 작업 폴더에 커밋되지 않은 변경" 알림을 보면 사용자에게 이어가기 / 기록만 커밋 / 되돌리기 중 하나를 묻는다 — 되돌리기는 사용자가 고른 뒤에만.
 - **고정 지시(절차 규칙)**: 대화에서 나온 계속 지켜야 하는 행동 지시(응답 언어 등)는 사용자 확인 뒤 `~/.claude/standing-instructions.md`에 올린다 — 매 턴 재주입된다.
 - 종료 시: `docs/measurement-log.md` 1행(<1분, 워커 모델·토큰 합 포함 — 완료 알림 usage) + **완료 요약**(핵심 diff before/after 스니펫 — **실파일에서 복사**, 메모리 재현·placeholder 금지, 조사·작성은 Opus 워커 위임).
-- **사이클 마감 2단 (검증 완료 *후* — '검증 완료' = §4 안전선+stakes 리뷰. 병합·push 전 작업 브랜치의 docs 커밋으로, 병합이 통제 밖이어도 이 시점. 병합 뒤 검증(배포 smoke 등) 결과는 후속 docs 브랜치 커밋→병합으로 NEXT에 반영 · 긴급은 DEBT=0 후 · 사전 예측 대신 사후 전망 · ②의 work-notes 쓰기는 spec 범위 확인·금지영역이 우선 — 못 쓰면 보류 경로(issue-archive §1))**: ①프로젝트 `docs/plans/NEXT.md`(롤링 단일 문서, `templates/next.md`) 갱신 — 다음 작업 후보·발생 가능 문제·방법론 비교·대처·우선순위(관측 신호 기반만 — 자명 작업은 1행. NEXT 항목 착수도 새 작업 폴더 spec부터 — §1. log 완료 요약의 넷(확인하지 않은 것·뺀 것·더 나은 대안·이번 변경의 `단순화:` 주석 — 칸과 모으는 법 = `templates/log.md`)을 NEXT "다음에 확인할 것"으로 옮긴다) ②log의 **CS 이슈**를 study-note `issue/`에 아카이브(`playbooks/issue-archive.md` — 0건이면 log 1행).
+- **사이클 마감 2단 (검증 완료 *후* — '검증 완료' = §4 안전선+stakes 리뷰. 병합·push 전 작업 브랜치의 docs 커밋으로, 병합이 통제 밖이어도 이 시점. 병합 뒤 검증(배포 smoke 등) 결과는 후속 docs 브랜치 커밋→병합으로 NEXT에 반영 · 긴급은 DEBT=0 후 · 사전 예측 대신 사후 전망 · ②의 study-note 쓰기는 spec 범위 확인·금지영역이 우선 — 못 쓰면 보류 경로(issue-archive §1))**: ①프로젝트 `docs/plans/NEXT.md`(롤링 단일 문서, `templates/next.md`) 갱신 — 다음 작업 후보·발생 가능 문제·방법론 비교·대처·우선순위(관측 신호 기반만 — 자명 작업은 1행. NEXT 항목 착수도 새 작업 폴더 spec부터 — §1. log 완료 요약의 넷(확인하지 않은 것·뺀 것·더 나은 대안·이번 변경의 `단순화:` 주석 — 칸과 모으는 법 = `templates/log.md`)을 NEXT "다음에 확인할 것"으로 옮긴다) ②log의 **CS 이슈**를 study-note `issue/`에 아카이브(`playbooks/issue-archive.md` — 0건이면 log 1행).
 
 ## 8. 조건부 문서 (트리거 시에만 — 각 ≤80줄(`writing/`·템플릿은 예외)·규칙은 한 곳에만)
 

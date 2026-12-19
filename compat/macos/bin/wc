@@ -1,5 +1,0 @@
-#!/bin/bash
-# GNU-style wc for the harness on macOS: BSD wc left-pads counts with spaces
-# ("      23"), GNU prints "23". Strip the padding; counts are unchanged.
-/usr/bin/wc "$@" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+/ /g'
-exit "${PIPESTATUS[0]}"
