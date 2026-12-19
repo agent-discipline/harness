@@ -1135,6 +1135,7 @@ test_rp_19_record_commit_with_gitlink_or_symlink_fails() { # 경로는 기록 �
   assert_stderr_match "$p" rp19-gitlink-names-path
   rp_assert_no_pages rp19-gitlink-no-pages
   # ② 심링크(120000) — 새 범위 · 같은 꼴의 다른 작업 폴더(gitlink 를 건드리지 않는다)
+  mkdir -p "$RP_REPO/$p"   # gitlink 자리에 빈 폴더 — 없으면 다음 커밋이 gitlink 삭제를 함께 싣는다
   rp_rebase_here
   local q=docs/plans/a/c/log.md
   mkdir -p "$RP_REPO/docs/plans/a/c"
